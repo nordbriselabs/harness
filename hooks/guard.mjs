@@ -112,6 +112,9 @@ function pathProblem(p, ctx, root = false) {
   return protectedReason(abs, ctx.deps);
 }
 
+/** C1: a created file whose name starts with - would become an option of a later glob or command. @param {string} p */
+const dashName = (p) => (path.posix.basename(p).startsWith('-') ? `"${p}": file names must not start with -.` : null);
+
 /** A file to run must lie inside the project and not under a rule path or .git. @param {string} p @param {Ctx} ctx */
 function projectFileProblem(p, ctx) {
   const expanded = expandWord(p, ctx.deps);
@@ -185,9 +188,9 @@ const READ_ONLY = {
   basename: () => null, dirname: () => null, realpath: () => null,
   file: (a) => (a.some((x) => shortCluster(x, 'Cm') || longOption(x, ['--compile', '--magic-file'])) ? 'file -C/-m compiles or loads magic files' : null),
   rg: (a) => (a.some((x) => x.startsWith('--pre')) ? 'rg --pre runs a command' : null),
-  sort: (a) => (a.some((x) => shortCluster(x, 'o') || longOption(x, ['--output', '--compress-program'])) ? 'sort -o/--output/--compress-program is not allowed' : null),
+  sort: (a) => (a.some((x) => shortCluster(x, 'oT') || longOption(x, ['--output', '--compress-program', '--temporary-directory'])) ? 'sort -o/-T/--output/--compress-program/--temporary-directory is not allowed' : null),
   uniq: (a) => (a.filter((x) => !x.startsWith('-')).length > 1 ? 'uniq with an output file writes files' : null),
-  tree: (a) => (a.some((x) => shortCluster(x, 'o') || longOption(x, ['--output'])) ? 'tree -o writes files' : null),
+  tree: (a) => (a.some((x) => shortCluster(x, 'oRH') || longOption(x, ['--output'])) ? 'tree -o/-R/-H writes files' : null),
   printf: (a) => (a.some((x) => x.startsWith('-v')) ? 'printf -v sets variables' : null),
   find: (a) => (a.some((x) => /^-(exec|execdir|ok|okdir|delete|fprint.*|fls)$/.test(x)) ? `find ${a.find((x) => /^-(exec|execdir|ok|okdir|delete|fprint|fls)/.test(x))} is not allowed` : null),
   sed: checkSed,
@@ -242,7 +245,7 @@ function checkWrite(name, args, ctx) {
   }
   if (paths.length === 0) return deny(`${name} needs a path.`);
   for (const p of paths) {
-    const problem = pathProblem(p, ctx, name === 'rm');
+    const problem = ((name === 'touch' || name === 'mkdir') && dashName(p)) || pathProblem(p, ctx, name === 'rm');
     if (problem) return deny(problem);
   }
   return ALLOW;
@@ -281,6 +284,9 @@ function checkCopy(name, args, ctx) {
   const dest = target ?? positional.at(-1);
   const sources = target === null ? positional.slice(0, -1) : positional;
   if (dest === undefined || sources.length === 0) return deny(`${name} needs a source and a destination.`);
+  // C1: the destination, or dest/<source name> in a directory, must not start with -.
+  const dashed = [dest, ...sources].map(dashName).find(Boolean);
+  if (dashed) return deny(dashed);
   /** @type {[string, boolean][]} */
   const checks = [[dest, true], ...sources.map((s) => /** @type {[string, boolean]} */ ([path.posix.join(dest, path.posix.basename(s)), false]))];
   if (name === 'mv') checks.push(...sources.map((s) => /** @type {[string, boolean]} */ ([s, true])));
@@ -293,17 +299,42 @@ function checkCopy(name, args, ctx) {
 
 const PACKAGE_VERBS = new Set(['ci', 'install', 'test', 'run', 'audit', 'ls', 'outdated']);
 /** Options of npm, pnpm and yarn that move the install, the config or the script shell (B3). */
-const PACKAGE_DENIED = ['--prefix', '--dir', '--cwd', '--global', '--location', '--userconfig', '--globalconfig', '--cache', '--script-shell'];
+const PACKAGE_DENIED = [
+  '--prefix', '--dir', '--cwd', '--global', '--location', '--userconfig', '--globalconfig', '--cache', '--script-shell',
+  '--logs-dir', '--modules-folder', '--modules-dir', '--virtual-store-dir', '--store-dir',
+];
 
-/** @param {string} name @param {string[]} args @returns {Verdict} */
-function checkPackageManager(name, args) {
-  if (!PACKAGE_VERBS.has(args[0] ?? '')) return deny(`${name} ${args[0] ?? ''} is not allowed (ci, install, test, run <name>, audit, ls, outdated).`);
-  if (args[0] === 'run' && (args[1] === undefined || args[1].startsWith('-'))) return deny(`${name} run needs a script name.`);
+/**
+ * The tool that `npx <x>`, `<pm> run|exec <x>` or `yarn|pnpm <x>` starts: a bare package name (C3).
+ * Paths are denied; `tool@version` and `typescript` (its bin is tsc) map to the tool, which then
+ * gets its own option checks. Other names (package.json scripts, packages) run: accepted limit.
+ * @param {string} label @param {string} target @param {string[]} args @param {Ctx} ctx @returns {Verdict}
+ */
+function checkToolTarget(label, target, args, ctx) {
+  if (/^[./~]/.test(target) || target.includes('..') || (target.includes('/') && !/^@[\w.-]+\/[\w.-]+(@[^/]*)?$/.test(target))) {
+    return deny(`${label} runs only package or script names, not paths ("${target}").`);
+  }
+  const tool = target.replace(/(?<=.)@[^@/]*$/, '');
+  const checked = tool === 'typescript' ? 'tsc' : tool;
+  return Object.hasOwn(BUILD_TOOLS, checked) ? BUILD_TOOLS[checked](args.filter((a) => a !== '--'), ctx) : ALLOW;
+}
+
+/** @param {string} name @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
+function checkPackageManager(name, args, ctx) {
   for (const a of args) {
     if (a === '--') break; // the rest goes to the script
-    if (longOption(a, PACKAGE_DENIED) || shortCluster(a, 'gCL')) return deny(`${name} ${a.split('=')[0]} is not allowed (no --prefix, -C, --dir, -g, --location, config, cache or script-shell options).`);
+    if (longOption(a, PACKAGE_DENIED) || shortCluster(a, 'gCL')) return deny(`${name} ${a.split('=')[0]} is not allowed (no --prefix, -C, --dir, -g, --location, config, cache, logs, modules, store or script-shell options).`);
   }
-  return ALLOW;
+  const verb = args[0] ?? '';
+  if (verb === 'dlx') return deny(`${name} dlx downloads and runs packages; it is not allowed.`);
+  if (verb === 'run' || verb === 'exec') {
+    if (args[1] === undefined || args[1].startsWith('-')) return deny(`${name} ${verb} needs a script or tool name first.`);
+    return checkToolTarget(`${name} ${verb}`, args[1], args.slice(2), ctx);
+  }
+  if (PACKAGE_VERBS.has(verb)) return ALLOW;
+  // `yarn tsc`, `pnpm eslint`: a bare tool name runs that tool's binary.
+  if (name !== 'npm' && Object.hasOwn(BUILD_TOOLS, verb)) return checkToolTarget(name, verb, args.slice(1), ctx);
+  return deny(`${name} ${verb} is not allowed (ci, install, test, run <name>, exec <tool>, audit, ls, outdated).`);
 }
 
 /**
@@ -326,8 +357,9 @@ const BUILD_TOOLS = {
   eslint(args) {
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
-      if (longOption(a, ['--output-file', '--fix', '--rulesdir', '--resolve-plugins-relative-to']) || shortCluster(a, 'o') || (shortCluster(a, 'f') && a !== '-f')) {
-        return deny(`eslint ${a.split('=')[0]} is not allowed (no output file, no --fix, no rule or plugin paths).`);
+      // eslint's parser takes no abbreviations, and --cache is its own option.
+      if (longOption(a, ['--output-file', '--fix', '--rulesdir', '--resolve-plugins-relative-to', '--cache-location'], Infinity) || shortCluster(a, 'o') || (shortCluster(a, 'f') && a !== '-f')) {
+        return deny(`eslint ${a.split('=')[0]} is not allowed (no output file or cache location, no --fix, no rule or plugin paths).`);
       }
       const format = a === '-f' || a === '--format' ? args[++i] ?? '' : a.startsWith('--format=') ? a.slice(9) : null;
       if (format !== null && !/^[a-z][a-z0-9-]*$/.test(format)) return deny('eslint -f/--format takes only a formatter name, not a path.');
@@ -356,8 +388,8 @@ const BUILD_TOOLS = {
   },
 };
 
-/** Options of go build/test/vet/mod that write files, run commands or load code (B3), also as -test.… */
-const GO_DENIED = /^--?(test\.)?(o|coverprofile|cpuprofile|memprofile|trace|blockprofile|mutexprofile|outputdir|vettool|exec|toolexec|modfile|overlay|pkgdir|ldflags|gcflags|asmflags|gccgoflags)(=|$)/;
+/** Options of go build/test/vet/mod that write files, change directory, run commands or load code (B3, C2), also as -test.…, anywhere in the args. */
+const GO_DENIED = /^--?(test\.)?(o|coverprofile|cpuprofile|memprofile|trace|blockprofile|mutexprofile|outputdir|vettool|exec|toolexec|modfile|overlay|pkgdir|ldflags|gcflags|asmflags|gccgoflags|C|testlogfile|gocoverdir|fuzzcachedir)(=|$)/;
 
 /** @param {string[]} args @returns {Verdict} */
 function checkGo(args) {
@@ -437,14 +469,11 @@ function checkProgram(name, args, ctx) {
   if (name === 'gh') return checkGh(args, ctx);
   if (name === 'node') return checkNode(args, ctx);
   if (name === 'python3' || name === 'python') return checkPython(args, ctx);
-  if (name === 'npm' || name === 'pnpm' || name === 'yarn') return checkPackageManager(name, args);
+  if (name === 'npm' || name === 'pnpm' || name === 'yarn') return checkPackageManager(name, args, ctx);
   if (name === 'npx') {
     if (args.some((a) => /^(-p|--package|-c|--call)(=|$)/.test(a))) return deny('npx -p/--package/-c/--call is not allowed.');
     if ((args[0] ?? '-').startsWith('-')) return deny('npx: put the package name first, without npx options.');
-    // `tsc@5`, `typescript` (its bin is tsc): the same checks as the tool itself.
-    const tool = args[0].replace(/(?<=.)@[^@/]*$/, '');
-    const checked = tool === 'typescript' ? 'tsc' : tool;
-    return Object.hasOwn(BUILD_TOOLS, checked) ? BUILD_TOOLS[checked](args.slice(1), ctx) : ALLOW;
+    return checkToolTarget('npx', args[0], args.slice(1), ctx);
   }
   if (name === 'go') return checkGo(args);
   if (Object.hasOwn(BUILD_TOOLS, name)) return BUILD_TOOLS[name](args, ctx);
@@ -472,12 +501,19 @@ function rawTextProblem(command) {
   if (/\{[^}]*(,|\.\.)/.test(text)) return 'brace expansion ({a,b}, {1..3}) is not allowed, also not inside quotes; write every word out.';
   /** @type {string | null} */
   let quote = null;
-  for (const c of text) {
+  const boundary = (/** @type {string | undefined} */ c) => c === undefined || /[\s;&|]/.test(c);
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
     if (quote) {
       if (c === quote) quote = null;
     } else if (c === "'" || c === '"') quote = c;
     else if (c === '#') return '# outside quotes is not allowed (comments); quote it, for example "fix #12".';
     else if (c === '{' || c === '}') return '{ and } outside quotes are not allowed (brace expansion, groups); quote them, for example "repos/{owner}/{repo}".';
+    // C1: an unquoted glob can expand to file names that start with - and become options.
+    // A lone [ or ] word (test alias) is no glob.
+    else if (c === '*' || c === '?' || ((c === '[' || c === ']') && !(boundary(text[i - 1]) && boundary(text[i + 1])))) {
+      return `unquoted glob characters (* ? [ ]) are not allowed; name the paths explicitly, or quote patterns ("a*b", '.[0]').`;
+    }
   }
   return quote ? 'a quote is not closed.' : null;
 }
@@ -486,7 +522,7 @@ function rawTextProblem(command) {
 function checkRedirect(r, ctx) {
   if (r.fd === '2' && r.op === '>&' && r.target === '1') return ALLOW;
   if ((r.op === '>' || r.op === '>>') && ['', '1', '2'].includes(r.fd)) {
-    const problem = pathProblem(r.target, ctx);
+    const problem = dashName(r.target) || pathProblem(r.target, ctx);
     return problem ? deny(problem) : ALLOW;
   }
   return deny(`the redirect ${r.fd}${r.op}${r.target} is not allowed (only 2>&1, > file, >> file).`);

@@ -444,7 +444,8 @@ describe('fix round 1', () => {
     blocked('gh api -Z repos/o/r/commits');
     blocked('gh api --unknown repos/o/r/commits');
     blocked('gh api -i repos/o/r/commits');
-    allowed('gh api repos/o/r/pulls/3/files --jq .[].filename');
+    allowed("gh api repos/o/r/pulls/3/files --jq '.[].filename'"); // C1 (round 5): globs only quoted
+    blocked('gh api repos/o/r/pulls/3/files --jq .[].filename');
   });
 
   it('C3: heredoc tricks do not hide commands', () => {
@@ -562,7 +563,8 @@ describe('fix round 2 (canonical form only)', () => {
     ]);
     allowed('gh api -H "Accept: application/vnd.github.raw" repos/o/r/contents/a.ts');
     allowed('gh api --method POST repos/o/r/issues --raw-field title=t --field milestone=2');
-    allowed('gh api repos/o/r/labels -q .[].name');
+    allowed("gh api repos/o/r/labels -q '.[].name'"); // C1 (round 5): globs only quoted
+    blocked('gh api repos/o/r/labels -q .[].name');
   });
 
   describe('F2/F3: comment, review and body writes', () => [
@@ -782,5 +784,52 @@ describe('fix round 4 (raw-text checks, option allowlists)', () => {
     for (const c of ['touch ~/.npmrc', 'cp x ~/.local/bin/x', 'rm -rf $HOME/.cache', 'mkdir ~/.config/x']) blocked(c);
     allowed('echo x > ~/notes.md');
     assert.equal(decide({ tool_name: 'Write', tool_input: { file_path: '/home/u/.ssh/config', content: 'x' } }, makeDeps()).allow, false);
+  });
+});
+
+describe('fix round 5 (globs, go, package-manager tools)', () => {
+  const probes = [
+    // C1
+    'touch ./-uoCLAUDE.md && sort *', 'touch ./-i && sed s/a/b/ *', 'touch ./--write && prettier --check *', 'rg x *', 'find *', 'tree *',
+    'eslint *', 'ls src/*.ts',
+    // C2
+    'go test ./... -test.testlogfile=/repo/CLAUDE.md', 'go mod init -C .claude x', 'go test -test.gocoverdir=.github ./...',
+    'go test -fuzzcachedir=.github ./...', 'go build -C .github ./...',
+    // C3
+    'yarn run tsc --outDir .github', 'yarn run prettier --write .', 'pnpm exec eslint -o CLAUDE.md src', 'npx ./node_modules/.bin/tsc --outDir .github',
+    // C4
+    'npm ls --logs-dir=.github/workflows', 'eslint --cache --cache-location .claude/x src', 'tree -R -H x -L 1 .github', 'sort -T .github x',
+    'yarn install --modules-folder .claude',
+  ];
+  for (const c of probes) it(`denies ${JSON.stringify(c)}`, () => blocked(c));
+
+  const legit = [
+    '[ -d dist ] && rm -rf dist', 'grep -rn "a*b" src', "gh api repos/o/r/labels --jq '.[0].name'",
+    'npm run lint', 'pnpm test', 'yarn test', 'pnpm exec tsc --noEmit',
+  ];
+  for (const c of legit) it(`allows ${JSON.stringify(c)}`, () => allowed(c));
+
+  it('C1: more glob and dash-name denials', () => {
+    for (const c of ['echo a?b', 'ls x]', 'cat "a"[', 'echo [[', 'touch ./-n', 'mkdir -p src/-x', 'echo x > ./-f', 'cp a.ts ./-i', 'mv a.ts src/--force', 'cp ./-x src/']) blocked(c);
+    assert.match(blocked('rm -rf dist/*'), /name the paths explicitly/i);
+    for (const c of ['test -f a', '[ a = b ]', "grep -n '[a-z]?' src/a.ts", 'touch src/a-b.ts']) allowed(c);
+  });
+  it('C2: go denials in every spelling', () => {
+    for (const c of ['go test --C=x ./...', 'go test ./... -test.cpuprofile x', 'go test ./... --test.outputdir=x', 'go test -test.fuzzcachedir x ./...', 'go test ./... -args -test.memprofile=x']) blocked(c);
+    allowed('go test -run TestX ./...');
+  });
+  it('C3: run/exec of tool binaries gets the tool checks; dlx and paths are denied', () => {
+    for (const c of ['npm run tsc -- --outDir x', 'npm exec eslint -- -o x src', 'pnpm run prettier --write .', 'yarn exec tsc --outFile x', 'yarn tsc --outDir x',
+      'pnpm prettier --write .', 'pnpm dlx cowsay', 'yarn dlx x', 'npx /tmp/evil', 'npx ../x', 'pnpm exec ./node_modules/.bin/tsc', 'npm exec node_modules/x', 'yarn publish', 'pnpm add x']) {
+      blocked(c);
+    }
+    for (const c of ['yarn run lint', 'pnpm run build', 'npm run tsc -- --noEmit', 'yarn tsc --noEmit', 'npx @scope/tool x', 'npm exec prettier -- --check .']) allowed(c);
+  });
+  it('C4: more option gaps', () => {
+    for (const c of ['pnpm install --modules-dir=x', 'pnpm install --virtual-store-dir x', 'pnpm install --store-dir x', 'npm ci --logs-dir x', 'eslint --cache-location=x src',
+      'tree -aR', 'tree -H x', 'sort -uT x y', 'sort --temporary-directory=x y', 'sort --temp=x y']) {
+      blocked(c);
+    }
+    for (const c of ['tree -L 2 src', 'sort -u x', 'eslint --cache src']) allowed(c);
   });
 });

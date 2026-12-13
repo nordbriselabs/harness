@@ -20,7 +20,7 @@
  * @returns {{ segments: Segment[], expansions: string[], heredoc: boolean, subshell: boolean, background: boolean }}
  */
 export function parseCommand(command) {
-  const text = command.replace(/\\\n/g, '');
+  const text = command; // the guard denies backslashes before parsing, so there is no line continuation
   /** @type {Segment[]} */
   const segments = [];
   /** @type {string[]} */
