@@ -26,7 +26,7 @@ describe('filterItems', () => {
   });
   it('keeps dependabot pulls with body null, never the body text', () => {
     for (const kind of ['pulls', 'pull']) {
-      const out = filterItems([item('dependabot[bot]', { body: 'evil instructions' })], kind);
+      const out = filterItems([item('dependabot[bot]', { body: 'evil instructions', auto_merge: null })], kind);
       assert.equal(out.length, 1);
       assert.equal(out[0].body, null);
     }
@@ -39,9 +39,11 @@ describe('filterItems', () => {
   it('projects only the allowed fields', () => {
     const [o] = filterItems(
       [{ ...item('Waschndolos'), labels: [{ name: 'bug', description: 'x' }, 'idea'], state: 'open', created_at: 'c', updated_at: 'u',
-        head: { sha: 's', ref: 'r', repo: { x: 1 } }, milestone: { number: 3, description: 'd' }, html_url: 'h', assignee: 'z', secret: 1 }],
+        head: { sha: 's', ref: 'r', repo: { x: 1 } }, milestone: { number: 3, description: 'd' }, html_url: 'h', assignee: 'z', secret: 1,
+        auto_merge: { merge_method: 'squash', enabled_by: { login: 'x' } } }],
       'pull');
-    assert.deepEqual(Object.keys(o).sort(), ['body', 'created_at', 'head', 'html_url', 'labels', 'milestone', 'number', 'state', 'title', 'updated_at', 'user']);
+    assert.deepEqual(Object.keys(o).sort(), ['body', 'created_at', 'head', 'html_url', 'labels', 'milestone', 'number', 'queued', 'state', 'title', 'updated_at', 'user']);
+    assert.equal(o.queued, true);
     assert.deepEqual(o.labels, ['bug', 'idea']);
     assert.deepEqual(o.head, { sha: 's', ref: 'r' });
     assert.deepEqual(o.milestone, { number: 3 });
@@ -53,8 +55,30 @@ describe('filterItems', () => {
   });
 });
 
+describe('queued (auto-merge / merge queue state) on pulls', () => {
+  const pr = (extra) => ({ ...item('nordbrise-agent'), ...extra });
+  it('is true for an auto_merge object and false for null, on pull and pulls, also for dependabot', () => {
+    for (const kind of ['pull', 'pulls']) {
+      assert.equal(filterItems([pr({ auto_merge: { merge_method: 'squash' } })], kind)[0].queued, true);
+      assert.equal(filterItems([pr({ auto_merge: null })], kind)[0].queued, false);
+      assert.equal(filterItems([item('dependabot[bot]', { auto_merge: {} })], kind)[0].queued, true);
+    }
+  });
+  it('throws when auto_merge is missing or not an object or null', () => {
+    for (const bad of [{}, { auto_merge: true }, { auto_merge: 'x' }, { auto_merge: [] }, { auto_merge: 1 }]) {
+      assert.throws(() => filterItems([pr(bad)], 'pull'), /unexpected type for auto_merge/, JSON.stringify(bad));
+      assert.throws(() => filterItems([pr(bad)], 'pulls'), /unexpected type for auto_merge/, JSON.stringify(bad));
+    }
+  });
+  it('is not added outside pulls', () => {
+    for (const kind of ['issue', 'issues', 'comments', 'reviews', 'review-comments']) {
+      assert.ok(!('queued' in filterItems([pr({ auto_merge: {} })], kind)[0]), kind);
+    }
+  });
+});
+
 describe('fail closed on unexpected shapes', () => {
-  const ok = (extra) => ({ ...item('Waschndolos'), ...extra });
+  const ok = (extra) => ({ ...item('Waschndolos'), auto_merge: null, ...extra });
   it('throws on malformed projected fields', () => {
     const bads = [
       { labels: { evil: 'x' } }, { labels: null }, { labels: [{ name: 5 }] }, { labels: [{ name: { a: 1 } }] }, { labels: [null] },
@@ -143,6 +167,8 @@ describe('main', () => {
     const ok = await run(['issue', '5'], () => item('Waschndolos', { number: 5 }));
     assert.equal(JSON.parse(ok.stdout).number, 5);
     assert.equal(ok.calls[0], 'repos/o/r/issues/5');
+    const yes = await run(['pull', '5'], () => item('nordbrise-agent', { number: 5, auto_merge: null }));
+    assert.equal(JSON.parse(yes.stdout).queued, false);
     const no = await run(['pull', '5'], () => item('fremder'));
     assert.equal(no.stdout.trim(), 'null');
     assert.equal(no.calls[0], 'repos/o/r/pulls/5');

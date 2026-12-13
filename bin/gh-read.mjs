@@ -60,6 +60,11 @@ function project(item, kind) {
     if (!isObject(item.head) || typeof item.head.sha !== 'string' || typeof item.head.ref !== 'string') throw new Error('unexpected type for head');
     out.head = { sha: item.head.sha, ref: item.head.ref };
   }
+  if (kind === 'pull' || kind === 'pulls') {
+    // In the merge queue / auto-merge armed: a structural fact set by enqueue.mjs, not text anyone can write.
+    if (item.auto_merge !== null && !isObject(item.auto_merge)) throw new Error('unexpected type for auto_merge');
+    out.queued = item.auto_merge !== null;
+  }
   if (item.milestone !== undefined) {
     if (item.milestone === null) out.milestone = null;
     else if (isObject(item.milestone) && Number.isInteger(item.milestone.number)) out.milestone = { number: item.milestone.number };

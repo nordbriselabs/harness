@@ -110,3 +110,11 @@ test('skills/orchestrate/SKILL.md names the guard selftest, the run lock, sync a
   assert.ok(!text.includes('CLAUDE_PLUGIN_ROOT'), 'mentions CLAUDE_PLUGIN_ROOT');
   assert.doesNotMatch(text, /harness:[\w-]/, 'uses a harness: prefix');
 });
+
+test('skills/orchestrate/SKILL.md alerts on guard failure, passes the nonce, skips sync PRs, reviews by structure', () => {
+  const text = read('skills/orchestrate/SKILL.md');
+  for (const s of ['run-lock.mjs alert guard', 'run-lock.mjs alert error', 'run-lock.mjs release <nonce>', 'acquired #A <nonce>', 'claude/harness-sync-', '`queued`']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  assert.ok(!text.includes('review-clean'), 'review state must not come from comment markers');
+});

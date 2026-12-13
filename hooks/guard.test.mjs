@@ -873,6 +873,11 @@ describe('vendored harness tools (.claude/harness/bin)', () => {
     allowed('node /repo/.claude/harness/bin/sync.mjs');
     allowed('cd /repo && node .claude/harness/bin/sync.mjs');
   });
+  it('allows every run-lock form the orchestrate skill uses', () => {
+    for (const args of ['acquire', `release ${'ab'.repeat(16)}`, 'alert guard', 'alert error']) {
+      allowed(`node .claude/harness/bin/run-lock.mjs ${args}`);
+    }
+  });
   it('denies sync with arguments and install', () => {
     blocked('node .claude/harness/bin/sync.mjs x');
     blocked('node .claude/harness/bin/sync.mjs --force');

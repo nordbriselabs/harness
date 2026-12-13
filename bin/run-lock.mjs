@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // @ts-check
 // Run lock for /orchestrate on the status issue "Autopilot". Run from the project root:
-//   node .claude/harness/bin/run-lock.mjs acquire   exit 0 "acquired #N", 3 "stopped", 4 "held", 1 error
-//   node .claude/harness/bin/run-lock.mjs release   exit 0 (also when the label is already gone), 1 error
+//   acquire          exit 0 "acquired #N <nonce>", 3 "stopped", 4 "held", 1 error
+//   release <nonce>  exit 0 "released" or "not owner" (label already gone is fine), 1 error
+//   alert guard|error  exit 0 "alerted #N": fixed German comment on the status issue (guard also sets
+//                    autopilot-stop); takes no free text and reads no comments
 // acquire also creates the status issue and the harness labels when they are missing.
-// The lock time is the created_at of the newest bot comment starting with LOCK_MARKER; the issue
-// events API is deliberately not used. Errors never echo response content.
+// The lock is the newest bot comment starting with LOCK_MARKER (`<ISO> <nonce> -->`); its created_at
+// is the lock time. The issue events API is deliberately not used. Errors never echo response content.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fetchAll, ghJson, originRepo } from './gh-read.mjs';
@@ -17,7 +20,13 @@ const RUNNING = 'autopilot-running';
 const STOP = 'autopilot-stop';
 const LOCK_MARKER = '<!-- autopilot-lock: ';
 const STALE_MS = 3 * 60 * 60 * 1000;
-const USAGE = 'usage: run-lock.mjs acquire|release';
+const NONCE = /^[0-9a-f]{32}$/;
+const USAGE = 'usage: run-lock.mjs acquire | release <nonce> | alert guard|error';
+/** Fixed alert texts; the CLI accepts only these keys, never free text. @type {Record<string, string>} */
+const ALERTS = {
+  guard: 'Guard nicht aktiv – Lauf abgebrochen, keine Änderungen. Bitte die Autopilot-Umgebung prüfen (HARNESS_AUTONOMOUS=1). Der Autopilot bleibt gestoppt, bis du das Label autopilot-stop entfernst.',
+  error: 'Lauf mit Fehler abgebrochen, keine weiteren Änderungen.',
+};
 
 /** Labels every project needs (the `from:<repo>` pattern lives in the harness repo only). */
 export const REQUIRED_LABELS = Object.freeze([
@@ -121,51 +130,89 @@ async function ensureLabels(base, gh) {
   }
 }
 
-/** created_at of the newest bot comment that starts with the lock marker, or null. @param {string} base @param {number} n @param {Gh} gh */
-async function lockSetAt(base, n, gh) {
+/**
+ * The newest bot comment that starts with the lock marker (by created_at, then id), or null.
+ * @param {string} base @param {number} n @param {Gh} gh
+ * @returns {Promise<{at: string, nonce: string | null} | null>}
+ */
+async function newestLock(base, n, gh) {
   const comments = await fetchAll(`${base}/issues/${n}/comments`, { ghJson: gh.ghJson });
-  /** @type {string | null} */
+  /** @type {{at: string, ms: number, id: number, nonce: string | null} | null} */
   let newest = null;
   for (const c of comments) {
     if (!isObject(c) || !isObject(c.user) || typeof c.user.login !== 'string') throw new Error('unexpected comment entry');
     if (!same(c.user.login, BOT)) continue;
     if ((c.body !== null && typeof c.body !== 'string') || typeof c.created_at !== 'string') throw new Error('unexpected comment entry');
     if (!c.body?.startsWith(LOCK_MARKER)) continue;
-    if (newest === null || Date.parse(c.created_at) > Date.parse(newest)) newest = c.created_at;
+    if (!Number.isInteger(c.id)) throw new Error('unexpected comment entry');
+    const nonce = /^<!-- autopilot-lock: \S+ ([0-9a-f]{32}) -->/.exec(c.body)?.[1] ?? null;
+    const ms = Date.parse(c.created_at);
+    if (newest === null || ms > newest.ms || (ms === newest.ms && c.id > newest.id)) newest = { at: c.created_at, ms, id: c.id, nonce };
   }
-  return newest;
+  return newest && { at: newest.at, nonce: newest.nonce };
+}
+
+/** @param {string} base @param {Gh} gh @param {() => string} now @param {() => string} makeNonce */
+async function acquire(base, gh, now, makeNonce) {
+  const issue = (await findStatusIssue(base, gh)) ?? (await createStatusIssue(base, gh));
+  // Only the bot's own status issue counts here; enqueue.mjs honours autopilot-stop on any open
+  // "Autopilot" issue. Both directions fail safe (the stricter check stops merges).
+  if (issue.labels.some((l) => same(l, STOP))) return { code: 3, stdout: 'stopped\n', stderr: '' };
+  await ensureLabels(base, gh);
+  const nowIso = now();
+  const before = await newestLock(base, issue.number, gh);
+  if (lockState({ labels: issue.labels, lockSetAt: before?.at ?? null, now: nowIso }) === 'held') return { code: 4, stdout: 'held\n', stderr: '' };
+  const nonce = makeNonce();
+  await gh.ghWrite('POST', `${base}/issues/${issue.number}/comments`,
+    [['body', `${LOCK_MARKER}${new Date(nowIso).toISOString()} ${nonce} -->\nAutopilot-Lauf gestartet.`]]);
+  await gh.ghWrite('POST', `${base}/issues/${issue.number}/labels`, [['labels[]', RUNNING]]);
+  // A run that locked at the same time may have commented after us: only the newest lock wins.
+  const after = await newestLock(base, issue.number, gh);
+  if (after?.nonce !== nonce) return { code: 4, stdout: 'held\n', stderr: '' };
+  return { code: 0, stdout: `acquired #${issue.number} ${nonce}\n`, stderr: '' };
+}
+
+/** @param {string} base @param {Gh} gh @param {string} nonce */
+async function release(base, gh, nonce) {
+  const issue = await findStatusIssue(base, gh);
+  if (!issue) return { code: 0, stdout: 'not owner\n', stderr: '' };
+  const lock = await newestLock(base, issue.number, gh);
+  if (lock?.nonce !== nonce) return { code: 0, stdout: 'not owner\n', stderr: '' };
+  const label = issue.labels.find((l) => same(l, RUNNING));
+  if (label) await gh.ghWrite('DELETE', `${base}/issues/${issue.number}/labels/${encodeURIComponent(label)}`);
+  return { code: 0, stdout: 'released\n', stderr: '' };
+}
+
+/** @param {string} base @param {Gh} gh @param {'guard' | 'error'} kind */
+async function alert(base, gh, kind) {
+  const issue = (await findStatusIssue(base, gh)) ?? (await createStatusIssue(base, gh));
+  if (kind === 'guard') await gh.ghWrite('POST', `${base}/issues/${issue.number}/labels`, [['labels[]', STOP]]);
+  await gh.ghWrite('POST', `${base}/issues/${issue.number}/comments`, [['body', `<!-- autopilot-alert: ${kind} -->\n${ALERTS[kind]}`]]);
+  return { code: 0, stdout: `alerted #${issue.number}\n`, stderr: '' };
 }
 
 /**
  * @param {string[]} argv
- * @param {{ghJson?: Gh['ghJson'], ghWrite?: Gh['ghWrite'], remote?: () => string|null, now?: () => string}} [deps]
+ * @param {{ghJson?: Gh['ghJson'], ghWrite?: Gh['ghWrite'], remote?: () => string|null, now?: () => string,
+ *   nonce?: () => string}} [deps]
  * @returns {Promise<{code: number, stdout: string, stderr: string}>}
  */
 export async function main(argv, deps = {}) {
-  const [cmd, ...extra] = argv;
-  if (extra.length || (cmd !== 'acquire' && cmd !== 'release')) return { code: 2, stdout: '', stderr: `${USAGE}\n` };
+  const [cmd, arg, ...extra] = argv;
+  const ok = !extra.length && (
+    (cmd === 'acquire' && arg === undefined)
+    || (cmd === 'release' && NONCE.test(arg ?? ''))
+    || (cmd === 'alert' && (arg === 'guard' || arg === 'error')));
+  if (!ok) return { code: 2, stdout: '', stderr: `${USAGE}\n` };
   const repo = (deps.remote ?? originRepo)();
   if (!repo) return { code: 1, stdout: '', stderr: 'run-lock: cannot determine repo from git remote origin\n' };
   const base = `repos/${repo}`;
   /** @type {Gh} */
   const gh = { ghJson: deps.ghJson ?? ghJson, ghWrite: deps.ghWrite ?? ghWrite };
   try {
-    if (cmd === 'release') {
-      const issue = await findStatusIssue(base, gh);
-      const label = issue?.labels.find((l) => same(l, RUNNING));
-      if (issue && label) await gh.ghWrite('DELETE', `${base}/issues/${issue.number}/labels/${encodeURIComponent(label)}`);
-      return { code: 0, stdout: 'released\n', stderr: '' };
-    }
-    const issue = (await findStatusIssue(base, gh)) ?? (await createStatusIssue(base, gh));
-    await ensureLabels(base, gh);
-    if (issue.labels.some((l) => same(l, STOP))) return { code: 3, stdout: 'stopped\n', stderr: '' };
-    const now = (deps.now ?? (() => new Date().toISOString()))();
-    const state = lockState({ labels: issue.labels, lockSetAt: await lockSetAt(base, issue.number, gh), now });
-    if (state === 'held') return { code: 4, stdout: 'held\n', stderr: '' };
-    await gh.ghWrite('POST', `${base}/issues/${issue.number}/labels`, [['labels[]', RUNNING]]);
-    const iso = new Date(now).toISOString();
-    await gh.ghWrite('POST', `${base}/issues/${issue.number}/comments`, [['body', `${LOCK_MARKER}${iso} -->\nAutopilot-Lauf gestartet.`]]);
-    return { code: 0, stdout: `acquired #${issue.number}\n`, stderr: '' };
+    if (cmd === 'release') return await release(base, gh, /** @type {string} */ (arg));
+    if (cmd === 'alert') return await alert(base, gh, /** @type {'guard' | 'error'} */ (arg));
+    return await acquire(base, gh, deps.now ?? (() => new Date().toISOString()), deps.nonce ?? (() => randomBytes(16).toString('hex')));
   } catch (err) {
     return { code: 1, stdout: '', stderr: `run-lock: ${err instanceof Error ? err.message : String(err)}\n` };
   }
