@@ -414,10 +414,12 @@ describe('fix round 1', () => {
   });
 
   it('R6: blocks Edit/Write of user configuration and .git', () => {
-    for (const p of ['/home/u/.claude/settings.json', '/home/u/.gitconfig', '/home/u/.config/git/config', '/home/u/.config/gh/hosts.yml', '/home/u/.bashrc', '/home/u/.profile', '/home/u/.zshrc', '/repo/.git/config', '/repo/.git/hooks/pre-push']) {
+    for (const p of ['/home/u/.claude/settings.json', '/home/u/.gitconfig', '/home/u/.config/git/config', '/home/u/.config/gh/hosts.yml', '/home/u/.bashrc', '/home/u/.profile', '/home/u/.zshrc', '/repo/.git/config', '/repo/.git/hooks/pre-push',
+      '/home/u/.config/other/x', // B5 (round 4): every dot-directory in home is protected now
+    ]) {
       assert.equal(call('Write', { file_path: p }).allow, false, p);
     }
-    for (const p of ['/home/u/notes.md', '/home/u/.config/other/x', '/tmp/x.md']) {
+    for (const p of ['/home/u/notes.md', '/tmp/x.md']) {
       assert.equal(call('Write', { file_path: p }).allow, true, p);
     }
   });
@@ -465,7 +467,7 @@ describe('fix round 1', () => {
       'gh api repos/o/r/milestones', 'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts',
       'gh api repos/o/r/branches', 'gh api repos/o/r/branches/main', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
       'gh api repos/o/r/git/refs/heads/main', 'gh api repos/o/r/git/ref/heads/main', 'gh api user --jq .login',
-      'gh api repos/{owner}/{repo}/pulls/3/files',
+      'gh api "repos/{owner}/{repo}/pulls/3/files"', // B1: braces only inside quotes
     ]) {
       allowed(c);
     }
@@ -680,5 +682,105 @@ describe('fix round 3 (Bash allowlist)', () => {
     for (const c of ['echo $? $HOME', 'ls > /dev/null 2>/dev/null', 'sed -n 1,5p a.txt', "sed 's/a/b/g' a.txt", 'git log --oneline | head -5', 'cd ~ && ls', 'python3 -m pytest', 'npm run lint', 'npx prettier --check src', 'git stash push -m wip', 'git branch -d claude/old', 'git switch main', 'git restore src/a.ts', 'chmod +x scripts/x.sh']) {
       allowed(c);
     }
+  });
+});
+
+describe('fix round 4 (raw-text checks, option allowlists)', () => {
+  const probes = [
+    'echo \\\nrm -rf .github',
+    'echo \\\\\nrm -rf .github',
+    'true # \\\nrm -rf .github',
+    'true # \\\\\nrm -rf .github',
+    `test -v 'a[$'"(touch PWNED)]"`,
+    'find . -name CLAUDE.md {-delete,-print}',
+    'sed s/a/b/ {-i,-n} CLAUDE.md',
+    'rg {--pre=sh,x} .',
+    'npx {-c,touch} X',
+    'chmod {4755,644} x',
+    'sort -uo CLAUDE.md x',
+    'tree -ao CLAUDE.md',
+    'node --test --test-reporter=tap --test-reporter-destination=CLAUDE.md',
+    'node --redirect-warnings=.github/x --test',
+    'tsc --outFile CLAUDE.md',
+    'tsc --outDir .github',
+    'eslint -o CLAUDE.md src',
+    'go build -o CLAUDE.md ./cmd',
+    'go test -coverprofile=.github/workflows/ci.yml ./...',
+    'go vet -vettool=/tmp/evil ./...',
+    'mkdocs build -d .github',
+    'mkdocs gh-deploy --remote-branch main --force',
+    'python3 -m mkdocs gh-deploy --force',
+    'python3 -m pytest --basetemp=.github',
+    'python3 -m pytest --junitxml=CLAUDE.md',
+    'npm install --prefix .claude lodash',
+    'git diff {--output=CLAUDE.md,HEAD}',
+    'git log {--output=.github/x,-1}',
+    "git rm -r -- ':!nothing'",
+    "git restore -s HEAD~5 -- ':(icase)claude.md'",
+    "git restore -s X -- ':/'",
+    "git rm ':(top)CLAUDE.md'",
+    'prettier --write docs',
+    'echo x > $HOME/.bash_profile',
+    'echo x > ~/.ssh/authorized_keys',
+    'file -C -m CLAUDE',
+  ];
+  for (const c of probes) it(`denies ${JSON.stringify(c)}`, () => blocked(c));
+
+  const legit = [
+    'node --test', 'node --test --test-name-pattern=foo', 'npx tsc --noEmit', 'tsc --noEmit -p tsconfig.json', 'npx eslint src',
+    'npx prettier --check .', 'go test ./...', 'go vet ./...', 'mkdocs build --strict', 'python3 -m pytest -q',
+    'git commit -m "fix: x"', 'grep -rn "a b" src', 'test -f package.json && npm test', '[ -d dist ] && rm -rf dist',
+    'echo "done" > /tmp/x', 'git diff -- src/a.ts', 'git add src/a.ts',
+  ];
+  for (const c of legit) it(`allows ${JSON.stringify(c)}`, () => allowed(c));
+
+  it('B1: more raw-text denials', () => {
+    for (const c of ['echo a#b', 'ls }', 'echo "{a,b}"', "echo '{1..3}'", "sed -n '1,$p' a.txt", 'echo "$X"', "echo '$HOMEX'", 'echo "unterminated']) {
+      blocked(c);
+    }
+    assert.match(blocked('gh api repos/{owner}/{repo}/pulls/3/files'), /brace/);
+  });
+  it('B1: quoted #, the allowed variables and quoted placeholders stay allowed', () => {
+    for (const c of ['git commit -m "fix #12"', 'grep -rn "# TODO" src', 'echo $? $HOME ${HOME}', 'node ${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 abc']) {
+      allowed(c);
+    }
+  });
+  it('B2: test and [ take only the listed operators', () => {
+    for (const c of ['test -R x', 'test -o x', '[ a -a b ]', '[ -L x ]', 'test ! -f x', '[ -f x', 'test -f a b c']) blocked(c);
+    for (const c of ['test -n x', '[ a = b ]', '[ 1 -lt 2 ]', 'test -e src', 'test x != y']) allowed(c);
+  });
+  it('B3: option allowlists for build tools', () => {
+    for (const c of [
+      'node --inspect x.mjs', 'node --test-name-pattern foo --test', 'tsc src/a.ts', 'tsc --declaration', 'eslint --fix src',
+      'eslint --output-file=x src', 'eslint -f ./fmt.js src', 'eslint --format=/tmp/f.js src', 'eslint --rulesdir /tmp src',
+      'prettier -w docs', 'prettier --log-level debug .', 'go test -o=x ./...', 'go test --exec=x ./...', 'go build -toolexec x ./...',
+      'go test -test.coverprofile=x ./...', 'mkdocs serve', 'mkdocs new x', 'mkdocs build --site-dir x', 'mkdocs build -f x.yml',
+      'python3 -m mkdocs build -d .github', 'python3 -m pytest -p evil', 'python3 -m pytest -qp evil', 'python3 -m pytest --rootdir=/tmp',
+      'python3 -m pytest -c /tmp/x.ini', 'python3 -m pytest --cov-report=html:.github', 'python3 -m pytest -o cache_dir=.github',
+      'npm test --prefix=/tmp', 'npm ci -g', 'npm install --glob x', 'pnpm install --dir .claude', 'yarn install --cache /tmp/c',
+      'npm run lint --script-shell=/tmp/sh', 'npm test --userconfig=/tmp/rc', 'sort --output=x y', 'sort --outp=x y', 'sort -o=x y',
+      'sort --compress-program=sh y', 'tree --output=x', 'file -mC x', 'file --compile x', 'rg --pre-glob=x foo',
+      'npx --yes tsc --outDir x', 'npx tsc@5 --outDir x', 'npx typescript --outDir x', 'npx prettier@3 --write .', 'gofmt -cpuprofile=x a.go',
+      'go build -ldflags=-extld=/tmp/evil ./...',
+    ]) {
+      blocked(c);
+    }
+    for (const c of [
+      'node --test --test-only', 'node --test --experimental-test-coverage', 'node --no-warnings scripts/x.mjs --flag', 'node --test hooks/guard.test.mjs',
+      'tsc --project tsconfig.json --pretty', 'tsc -b', 'npx eslint -f json src', 'prettier --list-different src', 'mkdocs build -s --clean',
+      'python3 -m mkdocs build --strict', 'python3 -m pytest -q tests/test_a.py', 'python3 -m pytest -x -k "fast and not slow"',
+      'npm run lint -- --fix', 'sort -u x', 'tree -a src', 'file src/a.ts', 'go build ./...',
+    ]) {
+      allowed(c);
+    }
+  });
+  it('B4: pathspec magic is denied in git path positions', () => {
+    for (const c of ["git add ':!x'", "git mv ':/a' b", "git diff -- ':!src'", "git log -- ':(glob)x'"]) blocked(c);
+    allowed('git log --oneline -- src');
+  });
+  it('B5: dotfiles and dot-directories in home are protected', () => {
+    for (const c of ['touch ~/.npmrc', 'cp x ~/.local/bin/x', 'rm -rf $HOME/.cache', 'mkdir ~/.config/x']) blocked(c);
+    allowed('echo x > ~/notes.md');
+    assert.equal(decide({ tool_name: 'Write', tool_input: { file_path: '/home/u/.ssh/config', content: 'x' } }, makeDeps()).allow, false);
   });
 });
