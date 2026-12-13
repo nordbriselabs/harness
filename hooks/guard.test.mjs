@@ -52,10 +52,10 @@ describe('shell parsing', () => {
       [['cd', 'x'], ['git', 'push', 'origin', 'claude/a b'], ['echo', '1'], ['cat']],
     );
   });
-  it('splits subshells and skips quoted heredoc bodies', () => {
+  it('splits subshells and newlines', () => {
     assert.deepEqual(
-      splitCommand(`(cd x && ls)\ncat > f.md <<'EOF'\ngit push origin main\nEOF\necho done`).map((s) => s.words),
-      [['cd', 'x'], ['ls'], ['cat'], ['echo', 'done']],
+      splitCommand(`(cd x && ls)\ncat f.md\necho done`).map((s) => s.words),
+      [['cd', 'x'], ['ls'], ['cat', 'f.md'], ['echo', 'done']],
     );
   });
 });
@@ -79,7 +79,7 @@ describe('allowed commands', () => {
     'gh auth status',
     'gh api repos/o/r/pulls/3/files',
     'gh api repos/o/r/commits/abc/check-runs',
-    'gh api repos/o/r/actions/runs?per_page=5',
+    'gh api repos/o/r/actions/runs/5/jobs',
     'gh api -X POST repos/o/r/issues/3/labels -f "labels[]=prio"',
     'gh api repos/o/r/issues/3/comments -F body=@/tmp/comment.md',
     'gh api repos/o/r/milestones -f title=M1',
@@ -447,14 +447,15 @@ describe('fix round 1', () => {
     blocked('gh api -iXGET repos/o/r/issues/3/comments');
     blocked('gh api -Z repos/o/r/commits');
     blocked('gh api --unknown repos/o/r/commits');
-    allowed('gh api -i repos/o/r/commits');
+    blocked('gh api -i repos/o/r/commits');
+    allowed('gh api repos/o/r/pulls/3/files --jq .[].filename');
   });
 
   it('C3: heredoc tricks do not hide commands', () => {
     blocked('((x = 1 << "1"))\ngh pr merge 1\n1');
     blocked("cat <<'EOF'\ngh pr merge 1\nEOF");
     blocked('[[ 1 << "1" ]]\ngh pr merge 1\n1');
-    allowed("cat > /tmp/n.md <<'EOF'\nplain notes\nEOF");
+    blocked("cat > /tmp/n.md <<'EOF'\nplain notes\nEOF"); // F5: no heredocs at all
   });
 
   it('I4: GET is an allowlist', () => {
@@ -465,11 +466,12 @@ describe('fix round 1', () => {
       blocked(c);
     }
     for (const c of [
-      'gh api repos/o/r', 'gh api repos/o/r/commits', 'gh api repos/o/r/commits/abc', 'gh api repos/o/r/commits/abc/status',
-      'gh api repos/o/r/commits/abc/statuses', 'gh api repos/o/r/actions/runs/1/jobs', 'gh api repos/o/r/milestones',
-      'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts', 'gh api repos/o/r/branches/main',
-      'gh api repos/o/r/compare/main...claude/x', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
-      'gh api repos/o/r/git/refs/heads/main', 'gh api user', 'gh api repos/{owner}/{repo}/pulls/3/files',
+      'gh api repos/o/r', 'gh api repos/o/r/commits/abc/check-runs', 'gh api repos/o/r/commits/abc/status',
+      'gh api repos/o/r/commits/abc/statuses', 'gh api repos/o/r/actions/runs/1/jobs', 'gh api repos/o/r/actions/jobs/1/logs',
+      'gh api repos/o/r/milestones', 'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts',
+      'gh api repos/o/r/branches', 'gh api repos/o/r/branches/main', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
+      'gh api repos/o/r/git/refs/heads/main', 'gh api repos/o/r/git/ref/heads/main', 'gh api user --jq .login',
+      'gh api repos/{owner}/{repo}/pulls/3/files',
     ]) {
       allowed(c);
     }
@@ -499,8 +501,135 @@ describe('fix round 1', () => {
     ]) {
       blocked(c);
     }
-    allowed('gh api repos/o/r/pulls/3/reviews -f event=COMMENT -f body=ok');
-    allowed('gh api repos/o/r/pulls/3/reviews/9/events -f event=REQUEST_CHANGES');
+    blocked('gh api repos/o/r/pulls/3/reviews -f event=COMMENT -f body=ok'); // F3: no reviews at all
+    blocked('gh api repos/o/r/pulls/3/reviews/9/events -f event=REQUEST_CHANGES');
     allowed('gh config list');
+  });
+});
+
+describe('fix round 2 (canonical form only)', () => {
+  /** @param {string} tool @param {object} input */
+  const call = (tool, input) => decide({ tool_name: tool, tool_input: input }, makeDeps());
+  /** @param {string[]} list */
+  const allBlocked = (list) => list.forEach((c) => blocked(c));
+
+  describe('R2 probes: non-canonical fields and POST body edits', () => [
+    'gh api -X PATCH repos/o/r/issues/3 -f=body=x',
+    'gh api -X PATCH repos/o/r/issues/3 -F=body=@/tmp/b',
+    'gh api repos/o/r/issues/3 -f body=x',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('R3 probes: shells on stdin, /dev/fd, /proc, base64 abbreviations', () => [
+    'cat x | bash -c bash',
+    'cat x | sh -c sh',
+    'cat x | bash -c "$(cat)"',
+    'cat a.js | node /dev/fd/0',
+    'python3 /proc/self/fd/0',
+    'echo … | base64 --deco | sh',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('C2 probes: -X=… and clusters', () => [
+    'gh api -X=GET repos/o/r/issues/3/comments',
+    'gh api -iX=GET repos/o/r/pulls/3',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('I5 probes: abbreviated dangerous git options', () => [
+    'git grep --open=x foo',
+    'git rebase --exe=x',
+    'git fetch --upload=x',
+    'git --exec-path=/tmp/e push origin claude/x',
+    'git clone --template=/tmp/t URL',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  it('I6 probe: -f=event=APPROVE', () => blocked('gh api repos/o/r/pulls/3/reviews -f=event=APPROVE'));
+
+  describe('new probes: arithmetic and $[…]', () => [
+    '(( x == "(" )); echo x > CLAUDE.md',
+    '(( 1 == "(" )) ; rm -rf .github',
+    '(( x == "(" )); source evil.sh',
+    'echo $[1<<"1"]\nsource evil.sh\n1]',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('F5/F7 probes: exported variables, project root, ~user, pathspec-from-file', () => [
+    'export GIT_CONFIG_COUNT=1 …; git log',
+    'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=x; git log',
+    'cp -rT /tmp/evil .',
+    'rm -rf /repo',
+    'echo x >> ~u/.bashrc',
+    'git checkout --pathspec-from-file=l.txt',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  it('F1: only canonical gh api tokens', () => {
+    allBlocked([
+      'gh api --paginate repos/o/r/labels', 'gh api --input /tmp/x.json -X POST repos/o/r/issues', 'gh api -X get repos/o/r/labels',
+      'gh api -X TRACE repos/o/r/labels', 'gh api -H "Authorization: token x" repos/o/r/labels', 'gh api repos/o/r/issues -f Title=t',
+      'gh api --hostname x repos/o/r/labels', 'gh api repos/o/r/labels repos/o/r/milestones', 'gh api user',
+    ]);
+    allowed('gh api -H "Accept: application/vnd.github.raw" repos/o/r/contents/a.ts');
+    allowed('gh api --method POST repos/o/r/issues --raw-field title=t --field milestone=2');
+    allowed('gh api repos/o/r/labels -q .[].name');
+  });
+
+  describe('F2/F3: comment, review and body writes', () => [
+    'gh api -X POST repos/o/r/issues/comments/5 -f body=x', 'gh api -X POST repos/o/r/pulls/3/reviews/9 -f body=x',
+    'gh api repos/o/r/pulls/3/reviews -f body=x', 'gh api -X PUT repos/o/r/pulls/3 -f body=x', 'gh pr review 3 --comment -b x',
+    'gh api -X PUT repos/o/r/ccr/auto_merge', 'gh api repos/o/r/pulls/3/auto_merge -f x=y',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('F4: text-bearing GETs are gone', () => [
+    'gh api repos/o/r/commits', 'gh api repos/o/r/commits/abc', 'gh api repos/o/r/git/commits/abc', 'gh api repos/o/r/compare/a...b',
+    'gh api repos/o/r/actions/runs', 'gh api repos/o/r/pulls/3/commits', 'gh api user --jq .',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('F5: other shell forms', () => [
+    'let x=1', 'echo $((1+2))', 'cat <<<x', 'cat <<-EOF', 'declare -x GH_TOKEN=x', 'env GIT_EDITOR=true git commit',
+    'HARNESS_AUTONOMOUS=0 npm test', 'export CLAUDE_CODE_REMOTE', 'X=1; GIT_DIR=/x', 'echo x | sh', '/proc/self/exe -c x',
+    'echo eA== | base64 -di',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  describe('F6: git option prefixes and tools', () => [
+    'git log --ext-diff', 'git difftool', 'git mergetool', 'git clone --temp=/x u', 'git push --rece=x origin claude/x',
+    'git log --exec=x',
+  ].forEach((c) => it(`blocks ${JSON.stringify(c)}`, () => blocked(c))));
+
+  it('F7: more write commands and root targets', () => {
+    allBlocked([
+      'rm -rf .', 'rm -rf ./', 'rm -rf /', 'mv /tmp/x .', 'cp -r /tmp/evil/. ./', 'install /tmp/x CLAUDE.md', 'dd if=/tmp/x of=CLAUDE.md',
+      'rsync -a /tmp/evil/ .github/', 'tar -xzf a.tgz', 'tar xzf a.tgz', 'tar -xf a.tar -C apps', 'unzip a.zip', 'unzip a.zip -d src',
+      'patch -p1 < x.diff', 'git apply x.diff', 'git am x.mbox', 'echo x > ~/.BASHRC', 'git restore --pathspec-from=l.txt',
+      'git checkout --pathsp=l.txt',
+    ]);
+    for (const c of [
+      'tar -xzf a.tgz -C /tmp/x', 'tar -czf /tmp/a.tgz src', 'unzip -l a.zip', 'unzip a.zip -d /tmp/x', 'git apply --check x.diff',
+      'git apply --stat x.diff', 'patch --dry-run -p1 -i x.diff', 'cp src/a.ts src/b.ts', 'dd if=/dev/zero of=/tmp/x bs=1 count=1',
+      'install -m 755 build/x /tmp/bin/x',
+    ]) {
+      allowed(c);
+    }
+  });
+
+  it('F8: a glob that could hit a rule file names the fix', () => {
+    assert.match(blocked('rm -rf dist/*'), /name the paths explicitly/i);
+  });
+
+  it('MCP reviews are blocked', () => {
+    assert.equal(call('mcp__github__create_pull_request_review', { event: 'COMMENT' }).allow, false);
+  });
+
+  it('legitimate use stays allowed', () => {
+    for (const c of [
+      'git commit -F /tmp/msg',
+      'gh api repos/o/r/issues -f title=t -f body=b',
+      'gh api repos/o/r/issues/3/comments -f body=b',
+      "gh api repos/o/r/issues/3/labels -f 'labels[]=bug'",
+      'npm test',
+      'node --test',
+      'node /x/bin/gh-read.mjs comments 3',
+      './scripts/check.sh',
+      'GIT_EDITOR=true git rebase --continue',
+    ]) {
+      allowed(c);
+    }
+    allowed('git push -u origin HEAD', makeDeps({ currentBranch: () => 'claude/x' }));
   });
 });

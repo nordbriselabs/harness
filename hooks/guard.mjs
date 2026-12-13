@@ -5,11 +5,14 @@
  * HARNESS_AUTONOMOUS=1; otherwise every call is allowed (the founder's own sessions).
  *
  * Blocks: pushes to anything but `claude/…` branches, force and tag pushes, every merge (the
- * `automerge` workflow merges), releases, repository settings, secrets, rulesets, approvals,
- * edits and deletes of comments, edits of issue and PR bodies, credential reads, direct reads of
- * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), changes to
- * rule files, `.git/` and user configuration, WebFetch/WebSearch, and shell commands it cannot
- * split safely (fail closed).
+ * `automerge` workflow merges), releases, repository settings, secrets, rulesets, reviews and
+ * approvals, edits and deletes of comments, edits of issue and PR bodies, credential reads, direct
+ * reads of issue and PR text (agents read it through bin/gh-read.mjs with its author filter),
+ * changes to rule files, `.git/` and user configuration, WebFetch/WebSearch.
+ *
+ * Canonical form only, fail closed: the guard accepts one plain spelling of each allowed command
+ * and denies every other spelling (option clusters, `--opt=value` where not listed, heredocs,
+ * arithmetic, substitutions next to git/gh/curl), telling the agent the canonical form.
  *
  * This is layer 2: it stops accidental and naive misuse. It reads text, so a script or program
  * that builds a command at run time is beyond it. The server-side ruleset on `main`, CODEOWNERS
@@ -54,11 +57,11 @@ const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (a
 const NO_MERGE = 'agents never merge; the automerge workflow merges after review.';
 
 // ---------------------------------------------------------------------------------------------
-// Protected paths (rule files, .git, user configuration)
+// Protected paths (rule files, .git, user configuration, the project root)
 // ---------------------------------------------------------------------------------------------
 
 const HOME_PROTECTED = [
-  /^\.claude(\/|$)/, /^\.gitconfig$/, /^\.config\/git(\/|$)/, /^\.config\/gh(\/|$)/, /^\.bashrc$/, /^\.profile$/, /^\.zshrc$/,
+  /^\.claude(\/|$)/i, /^\.gitconfig$/i, /^\.config\/git(\/|$)/i, /^\.config\/gh(\/|$)/i, /^\.bashrc$/i, /^\.profile$/i, /^\.zshrc$/i,
 ];
 /** Names a glob in a write command is tested against. */
 const GLOB_CANDIDATES = [
@@ -68,7 +71,7 @@ const GLOB_CANDIDATES = [
 
 /** @param {Deps} deps */
 const home = (deps) => deps.env.HOME || homedir();
-/** @param {string} from @param {string} to */
+/** `to` relative to `from` with `/` separators, or null when `to` is outside. @param {string} from @param {string} to */
 function inside(from, to) {
   const rel = path.relative(from, to);
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null;
@@ -92,33 +95,80 @@ function globToRegex(glob) {
   return new RegExp(`^${body}$`, 'i');
 }
 
-/** Why a shell command must not write this path, or null. @param {string} p @param {Ctx} ctx */
-function pathProblem(p, ctx) {
+/** `~` and `~user` both count as the home directory. @param {string} p @param {Deps} deps */
+function expandHome(p, deps) {
+  if (!p.startsWith('~')) return p;
+  const slash = p.indexOf('/');
+  return home(deps) + (slash < 0 ? '' : p.slice(slash));
+}
+
+/**
+ * Why a shell command must not write this path, or null. With `root`, the project root and its
+ * parents count as protected too (rm targets, cp/mv destinations).
+ * @param {string} p @param {Ctx} ctx @param {boolean} [root]
+ */
+function pathProblem(p, ctx, root = false) {
   if (HAS_EXPANSION.test(p)) return `spell the path "${p}" out literally so the guard can check it.`;
-  const expanded = p === '~' || p.startsWith('~/') ? home(ctx.deps) + p.slice(1) : p;
+  const expanded = expandHome(p, ctx.deps);
   if (/[*?[]/.test(expanded)) {
     const dir = path.posix.dirname(expanded);
-    if (/[*?[]/.test(dir)) return `spell the directories in "${p}" out literally.`;
+    if (/[*?[]/.test(dir)) return `the glob "${p}" cannot be checked; name the paths explicitly.`;
     const re = globToRegex(path.posix.basename(expanded));
     for (const name of GLOB_CANDIDATES.filter((n) => re.test(n))) {
       const reason = protectedReason(path.resolve(ctx.cwd, dir, name), ctx.deps);
-      if (reason) return reason;
+      if (reason) return `the glob "${p}" could match ${path.posix.join(dir, name)} (${reason}) Name the paths explicitly.`;
     }
     return null;
   }
-  return protectedReason(path.resolve(ctx.cwd, expanded), ctx.deps);
+  const abs = path.resolve(ctx.cwd, expanded);
+  if (root && inside(abs, ctx.deps.projectDir) !== null) return `"${p}" is the project root or contains it; name the paths explicitly.`;
+  return protectedReason(abs, ctx.deps);
 }
 
 const WRITE_REDIRECT = /^(>|>>|>\||&>|&>>|<>)$/;
 /** @param {{ op: string, target: string }} r */
 const writesFile = (r) => WRITE_REDIRECT.test(r.op) || (r.op === '>&' && !/^(\d+|-)$/.test(r.target));
 
-const WRITE_COMMANDS = new Set(['rm', 'mv', 'cp', 'ln', 'tee', 'chmod', 'truncate', 'sed']);
+const WRITE_COMMANDS = new Set(['rm', 'mv', 'cp', 'ln', 'install', 'rsync', 'tee', 'chmod', 'truncate', 'sed', 'dd', 'tar', 'unzip', 'patch']);
+const COPY_LIKE = new Set(['cp', 'mv', 'ln', 'install', 'rsync']);
 const WRITE_VALUE_OPTIONS = /^(-t|--target-directory|-S|--suffix|-s|--size|-r|--reference|-e|--expression|-f|--file)$/;
+const INSTALL_VALUE_OPTIONS = /^(-t|-m|-o|-g|-S|--mode|--owner|--group|--suffix|--target-directory)$/;
 
-/** rm, mv, cp, ln, tee, chmod, truncate and sed -i on protected paths. @param {string} name @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
+/** Extraction must go to a directory outside the project (archive contents are unknown). */
+/** @param {string} name @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
+function checkExtract(name, args, ctx) {
+  /** @type {string | null} */
+  let target = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if ((name === 'tar' && (a === '-C' || a === '--directory')) || (name === 'unzip' && a === '-d')) target = args[i + 1] ?? '';
+    else if (name === 'tar' && a.startsWith('--directory=')) target = a.slice(a.indexOf('=') + 1);
+  }
+  const abs = path.resolve(ctx.cwd, expandHome(target ?? '.', ctx.deps));
+  if (HAS_EXPANSION.test(target ?? '') || inside(ctx.deps.projectDir, abs) !== null || protectedReason(abs, ctx.deps)) {
+    return deny(`${name} may extract only into a directory outside the project (for example ${name === 'tar' ? '-C' : '-d'} /tmp/x).`);
+  }
+  return ALLOW;
+}
+
+/** Commands that write files, checked against protected paths. @param {string} name @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
 function checkWriteCommand(name, args, ctx) {
   if (name === 'sed' && !args.some((a) => /^--in-place/.test(a) || /^-[^-]*i/.test(a))) return ALLOW;
+  if (name === 'patch') {
+    return args.some((a) => /^(--dry-run|--check|--stat)$/.test(a)) ? ALLOW : deny('patch is allowed only with --dry-run; edit files with the Edit tool.');
+  }
+  if (name === 'tar') {
+    const extract = args.some((a) => /^(--extract|--get)$/.test(a) || /^-[a-zA-Z]*x/.test(a)) || /^[a-zA-Z]*x[a-zA-Z]*$/.test(args[0] ?? '');
+    return extract ? checkExtract(name, args, ctx) : ALLOW;
+  }
+  if (name === 'unzip') return args.some((a) => /^-[a-zA-Z]*[ltv]/.test(a)) ? ALLOW : checkExtract(name, args, ctx);
+  if (name === 'dd') {
+    for (const a of args.filter((x) => x.startsWith('of='))) {
+      const problem = pathProblem(a.slice(3), ctx, true);
+      if (problem) return deny(problem);
+    }
+    return ALLOW;
+  }
   /** @type {string[]} */
   const positional = [];
   /** @type {string | null} */
@@ -131,22 +181,24 @@ function checkWriteCommand(name, args, ctx) {
     }
     if (a.startsWith('--target-directory=')) targetDir = a.slice(a.indexOf('=') + 1);
     else if (a.startsWith('-') && a !== '-') {
-      const valueOption = name === 'chmod' ? a === '--reference' : WRITE_VALUE_OPTIONS.test(a);
+      const valueOption =
+        name === 'chmod' ? a === '--reference' : name === 'install' ? INSTALL_VALUE_OPTIONS.test(a) : WRITE_VALUE_OPTIONS.test(a);
       if (valueOption) {
         if (a === '-t' || a === '--target-directory') targetDir = args[i + 1] ?? '';
         i += 1;
       }
     } else positional.push(a);
   }
-  let paths = positional;
-  if (name === 'cp' || name === 'ln' || name === 'mv') {
+  /** @type {{ p: string, root: boolean }[]} */
+  let paths = positional.map((p) => ({ p, root: name === 'rm' }));
+  if (COPY_LIKE.has(name)) {
     const dest = targetDir ?? positional.at(-1) ?? '';
     const sources = targetDir === null ? positional.slice(0, -1) : positional;
-    paths = [dest, ...sources.map((s) => path.posix.join(dest, path.posix.basename(s)))];
-    if (name === 'mv') paths.push(...sources);
+    paths = [{ p: dest, root: true }, ...sources.map((s) => ({ p: path.posix.join(dest, path.posix.basename(s)), root: false }))];
+    if (name === 'mv') paths.push(...sources.map((p) => ({ p, root: true })));
   }
-  for (const p of paths) {
-    const problem = pathProblem(p, ctx);
+  for (const { p, root } of paths) {
+    const problem = pathProblem(p, ctx, root);
     if (problem) return deny(problem);
   }
   return ALLOW;
@@ -162,17 +214,20 @@ const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 
 /** Drops `VAR=value` prefixes, keywords and wrappers such as `env` or `timeout 30`. @param {string[]} all */
 function stripPrefixes(all) {
-  /** @type {{ name: string, value: string }[]} */
+  /** @type {{ name: string, value: string, viaEnv: boolean }[]} */
   const assignments = [];
+  let viaEnv = false;
   let i = 0;
   while (i < all.length) {
     const w = all[i];
     const assignment = ASSIGNMENT.exec(w);
     if (assignment) {
-      assignments.push({ name: assignment[1], value: assignment[2] });
+      assignments.push({ name: assignment[1], value: assignment[2], viaEnv });
       i += 1;
-    } else if (KEYWORDS.has(w) || WRAPPERS.has(path.basename(w))) i += 1;
-    else if (path.basename(w) === 'timeout') {
+    } else if (KEYWORDS.has(w) || WRAPPERS.has(path.basename(w))) {
+      if (path.basename(w) === 'env') viaEnv = true;
+      i += 1;
+    } else if (path.basename(w) === 'timeout') {
       i += 1;
       while (i < all.length && all[i].startsWith('-')) i += 1;
       i += 1; // the duration
@@ -181,9 +236,12 @@ function stripPrefixes(all) {
   return { words: all.slice(i), assignments };
 }
 
-/** Variables that make git or gh run commands or use other credentials, unless set to these. */
-const RISKY_ENV = /^(GIT_CONFIG.*|GIT_SSH.*|GIT_EXEC_PATH|GIT_ASKPASS|SSH_ASKPASS|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PAGER|GIT_EXTERNAL_DIFF|GH_.*|GITHUB_TOKEN|PAGER|EDITOR|VISUAL|BROWSER)$/;
+/** Variables that steer git, gh, ssh, the harness or Claude Code. */
+const DANGER_ENV = /^(GIT_|GH_|GITHUB_|SSH_|HARNESS_|CLAUDE_)|^(PAGER|EDITOR|VISUAL|BROWSER)$/;
+/** In front of a command (not via env or export) these may be set to a harmless value. */
+const PREFIX_SAFE_ENV = /^(GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PAGER|GH_PAGER|PAGER|EDITOR)$/;
 const SAFE_ENV_VALUES = new Set(['', 'true', ':', 'cat']);
+const DECLARERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
 
 /** Commands that never run their arguments as code; the value lists options that would. */
 const HARMLESS = new Map(
@@ -209,6 +267,7 @@ const INTERPRETER = /^(node|nodejs|python[\d.]*|perl|ruby|deno|bun|php)$/;
 const INLINE_CODE = /^(-e|-p|-pe|-ep|-c|--eval|--print)(=|$)/;
 const NODE_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader']);
 const XARGS_OPTIONS_WITH_VALUE = new Set(['-I', '-i', '-n', '-P', '-L', '-l', '-s', '-d', '-E', '-e', '-a']);
+const FD_PATH = /\/dev\/(fd\/|stdin)|\/proc\//;
 
 /**
  * @typedef {object} Ctx
@@ -225,17 +284,21 @@ function checkSegment(segment, ctx) {
     if (problem) return deny(problem);
   }
   const { words, assignments } = stripPrefixes(segment.words);
+  for (const a of assignments) {
+    if (guarded(a.value)) return deny(`do not put git, gh or curl commands into ${a.name}=…; run them directly.`);
+    const harmlessPrefix = words.length > 0 && !a.viaEnv && PREFIX_SAFE_ENV.test(a.name) && SAFE_ENV_VALUES.has(a.value);
+    if (DANGER_ENV.test(a.name) && !harmlessPrefix) return deny(`setting ${a.name} is not allowed for agents.`);
+  }
   if (words.length === 0) return ALLOW;
   const name = path.basename(words[0]);
   const args = words.slice(1);
   const raw = segment.raw;
   const unsafeName = /[$`*?{}[\]]/.test(words[0]) && words[0] !== '[' && words[0] !== '[[';
   if (unsafeName) return deny(`spell the command name out literally (not "${words[0]}") so the guard can check it.`);
-  for (const a of assignments) {
-    if (guarded(a.value)) return deny(`do not put git, gh or curl commands into ${a.name}=…; run them directly.`);
-    if ((name === 'git' || name === 'gh') && RISKY_ENV.test(a.name) && !SAFE_ENV_VALUES.has(a.value)) {
-      return deny(`${a.name}=… is not allowed in front of ${name}.`);
-    }
+  if (FD_PATH.test(words[0])) return deny('running programs from /dev or /proc is not allowed.');
+  if (DECLARERS.has(name)) {
+    const risky = args.find((a) => !a.startsWith('-') && DANGER_ENV.test(a.split('=')[0]));
+    if (risky) return deny(`${name} ${risky.split('=')[0]} is not allowed for agents.`);
   }
   if (WRITE_COMMANDS.has(name)) {
     const verdict = checkWriteCommand(name, args, ctx);
@@ -245,8 +308,12 @@ function checkSegment(segment, ctx) {
   if (name === 'gh') return checkGh(args, raw, ctx);
   if (name === 'curl' || name === 'wget') return checkCurl(raw);
   const why = `run git, gh and curl directly, not through ${name}, so the guard can check them.`;
+  if ((SHELLS.has(name) || INTERPRETER.test(name)) && args.some((a) => FD_PATH.test(a))) {
+    return deny(`${name} must not read code from /dev/fd, /dev/stdin or /proc.`);
+  }
   if (SHELLS.has(name)) {
-    if (!/^-[a-z]*c[a-z]*$/.test(args[0] ?? '')) return deny(`running ${name} on a script or on piped input is not allowed; run the commands directly.`);
+    if (segment.stdin) return deny(`piping into ${name} is not allowed; run the commands directly.`);
+    if (!/^-[a-z]*c[a-z]*$/.test(args[0] ?? '')) return deny(`running ${name} on a script is not allowed; run ./script or the commands directly.`);
     return ctx.guardedCommand ? deny(why) : ALLOW;
   }
   if (name === 'source' || name === '.') return deny(`${name} is not allowed; run the commands directly.`);
@@ -256,7 +323,7 @@ function checkSegment(segment, ctx) {
     if (!verdict.allow) return verdict;
     if (/^node(js)?$/.test(name) && !args.some((a) => INLINE_CODE.test(a))) return ALLOW;
   }
-  if (name === 'base64' && ctx.pipes && args.some((a) => /^(--decode|-[a-zA-Z]*[dD])$/.test(a))) {
+  if (name === 'base64' && ctx.pipes && args.some((a) => /^(--d|-[a-zA-Z]*[dD])/.test(a))) {
     return deny('base64 -d in a pipeline is not allowed.');
   }
   if (name === 'xargs') return checkInner(xargsCommand(args), ctx, why);
@@ -285,9 +352,7 @@ function checkInterpreter(name, args, stdin) {
       break;
     }
   }
-  if (program === '-' || program === '/dev/stdin' || (stdin && program === null)) {
-    return deny(`${name} must run a named script, not code from piped input.`);
-  }
+  if (program === '-' || (stdin && program === null)) return deny(`${name} must run a named script, not code from piped input.`);
   return ALLOW;
 }
 
@@ -310,7 +375,7 @@ function xargsCommand(args) {
 // git
 // ---------------------------------------------------------------------------------------------
 
-/** Subcommands agents may run; anything else could be an alias. */
+/** Subcommands agents may run; anything else could be an alias (difftool, mergetool: no). */
 const GIT_SUBCOMMANDS = new Set(
   ('add am annotate apply archive bisect blame branch cat-file check-ignore checkout cherry cherry-pick ' +
     'clean clone commit config count-objects describe diff diff-tree fetch for-each-ref format-patch fsck gc ' +
@@ -318,12 +383,23 @@ const GIT_SUBCOMMANDS = new Set(
     'range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref ' +
     'sparse-checkout stash status submodule switch symbolic-ref tag update-index version worktree').split(' '),
 );
+/** Long options that run commands or load code; any abbreviation of them is denied too. */
+const DANGEROUS_GIT_LONG = [
+  '--open-files-in-pager', '--exec', '--exec-path', '--upload-pack', '--receive-pack', '--template', '--ext-diff',
+  '--extcmd', '--config-env', '--pathspec-from-file',
+];
+/** @param {string} arg */
+function dangerousGitOption(arg) {
+  if (!arg.startsWith('--')) return false;
+  const name = arg.split('=')[0];
+  return DANGEROUS_GIT_LONG.some((d) => (name.length >= 3 && d.startsWith(name)) || name.startsWith(d));
+}
 /** Config keys agents may set; every other key may run commands or redirect pushes. */
 const SAFE_CONFIG_KEYS = new Set(['user.name', 'user.email', 'core.editor']);
-const GIT_GLOBAL_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
+const GIT_GLOBAL_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
 const EXPANSION_SENSITIVE = new Set(['push', 'config', 'submodule', 'bisect', 'rebase', 'fetch', 'pull', 'clone', 'ls-remote', 'archive', 'remote']);
 const PATH_SUBCOMMANDS = new Set(['checkout', 'restore', 'rm', 'mv']);
-const PATH_VALUE_OPTIONS = new Set(['-b', '-B', '--orphan', '-s', '--source', '--conflict', '--pathspec-from-file']);
+const PATH_VALUE_OPTIONS = new Set(['-b', '-B', '--orphan', '-s', '--source', '--conflict']);
 
 /** `-c key=value`: only user.name, user.email and core.editor=true. @param {string} kv */
 function safeConfigPair(kv) {
@@ -335,13 +411,14 @@ function safeConfigPair(kv) {
 
 /** @param {string[]} args @param {string} raw @param {Ctx} ctx @returns {Verdict} */
 function checkGit(args, raw, ctx) {
+  const dangerous = args.find(dangerousGitOption);
+  if (dangerous) return deny(`git ${dangerous.split('=')[0]} runs commands or loads code; it is not allowed (no abbreviations either).`);
   let i = 0;
   let dir = ctx.cwd;
   while (i < args.length && args[i].startsWith('-')) {
     const [opt, attached] = args[i].startsWith('--') ? args[i].split(/=(.*)/s) : [args[i], undefined];
     const value = attached ?? (GIT_GLOBAL_WITH_VALUE.has(opt) ? args[i + 1] ?? '' : '');
     if (HAS_EXPANSION.test(args[i]) || HAS_EXPANSION.test(value)) return deny('write git options literally, without $ or backticks.');
-    if (opt === '--config-env') return deny('git --config-env is not allowed.');
     if (opt === '-c' && !safeConfigPair(value)) return deny(`git -c ${value.split('=')[0]} is not allowed (only user.name, user.email, core.editor=true).`);
     if (opt === '-C') dir = path.resolve(ctx.cwd, value);
     i += GIT_GLOBAL_WITH_VALUE.has(opt) && attached === undefined ? 2 : 1;
@@ -356,6 +433,9 @@ function checkGit(args, raw, ctx) {
   }
   const subCtx = { ...ctx, cwd: dir };
   if (sub === 'config') return checkGitConfig(rest);
+  if ((sub === 'apply' || sub === 'am') && !rest.some((a) => a === '--check' || a === '--stat')) {
+    return deny(`git ${sub} is allowed only with --check or --stat; edit files with the Edit tool.`);
+  }
   if (['clone', 'submodule', 'worktree'].includes(sub)) {
     for (let j = 0; j < rest.length; j += 1) {
       const [opt, attached] = rest[j].startsWith('--') ? rest[j].split(/=(.*)/s) : [rest[j], undefined];
@@ -364,16 +444,12 @@ function checkGit(args, raw, ctx) {
       }
     }
   }
-  if (sub === 'grep' && rest.some((a) => /^--open-files-in-pager/.test(a) || /^-[^-]*O/.test(a))) {
-    return deny('git grep -O runs a command; it is not allowed.');
-  }
-  if (sub === 'rebase' && rest.some((a) => /^(-x|--exec)(=|$)/.test(a) || /^-[^-]*x/.test(a))) {
-    return deny('git rebase --exec is not allowed.');
-  }
+  if (sub === 'grep' && rest.some((a) => /^-[^-]*O/.test(a))) return deny('git grep -O runs a command; it is not allowed.');
+  if (sub === 'rebase' && rest.some((a) => /^-[^-]*x/.test(a))) return deny('git rebase --exec is not allowed.');
   if ((sub === 'submodule' && rest.includes('foreach')) || (sub === 'bisect' && rest[0] === 'run')) {
     return deny(`git ${sub} ${rest.includes('foreach') ? 'foreach' : 'run'} runs commands; run them directly.`);
   }
-  if (['fetch', 'pull', 'clone', 'ls-remote', 'archive'].includes(sub) && rest.some((a) => /^(--upload-pack|--exec|-u)(=|$)/.test(a))) {
+  if (['fetch', 'pull', 'clone', 'ls-remote', 'archive'].includes(sub) && rest.some((a) => /^-u/.test(a))) {
     return deny(`git ${sub} with a custom upload-pack is not allowed.`);
   }
   if (PATH_SUBCOMMANDS.has(sub)) {
@@ -403,7 +479,7 @@ function checkGitConfig(args) {
     else if (!args[i].startsWith('-')) positional.push(args[i]);
   }
   if (positional[0] === 'set' || positional[0] === 'unset') positional.shift();
-  if (positional.length <= 1) return ALLOW; // reading one key (or --unset of a safe key below)
+  if (positional.length <= 1) return ALLOW; // reading one key
   const [key, value] = positional;
   return safeConfigPair(`${key}=${value}`) ? ALLOW : deny(`git config ${key} is not allowed (only user.name, user.email, core.editor true).`);
 }
@@ -486,7 +562,7 @@ function checkPush(args, dir, deps) {
 /** gh groups and the subcommands agents may run (null: any). */
 const GH_ALLOWED = {
   auth: ['status'],
-  pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'review', 'update-branch'],
+  pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'update-branch'],
   issue: ['create', 'comment', 'edit', 'close', 'reopen', 'develop'],
   label: ['list', 'create', 'edit', 'clone'],
   release: ['list', 'view', 'download'],
@@ -521,9 +597,7 @@ function checkGh(args, raw, ctx) {
   if (group === 'search' && ['issues', 'prs'].includes(sub)) return deny(READ_VIA_GH_READ);
   if (group === 'status') return deny(READ_VIA_GH_READ);
   if (group === 'pr' && sub === 'merge') return deny(NO_MERGE);
-  if (group === 'pr' && sub === 'review' && rest.some((a) => /^--approve(=|$)/.test(a) || /^-[^-]*a/.test(a))) {
-    return deny('agents never approve pull requests.');
-  }
+  if (group === 'pr' && sub === 'review') return deny('agents never post GitHub reviews; report to the orchestrator and comment on the issue.');
   if (group === 'auth' && (sub !== 'status' || rest.some((a) => /^--show-token(=|$)/.test(a) || /^-[^-]*t/.test(a)))) {
     return deny(`gh auth ${sub} is not allowed (credentials).`);
   }
@@ -545,90 +619,87 @@ function checkGh(args, raw, ctx) {
   return ALLOW;
 }
 
-const API_SHORT_VALUE = new Set(['X', 'f', 'F', 'H', 'q', 't', 'p']);
-const API_SHORT_BOOL = new Set(['i']);
+const API_METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 /** @type {Record<string, string>} */
-const API_LONG_VALUE = {
-  '--method': 'X', '--raw-field': 'f', '--field': 'F', '--header': 'H', '--jq': 'q', '--template': 't',
-  '--preview': 'p', '--input': 'input', '--cache': 'cache', '--hostname': 'hostname',
-};
-const API_LONG_BOOL = new Set(['--include', '--paginate', '--silent', '--slurp', '--verbose']);
+const API_FIELD_FLAGS = { '-f': 'f', '--raw-field': 'f', '-F': 'F', '--field': 'F' };
+const API_CANONICAL = 'canonical gh api form: gh api <endpoint> [-X METHOD] [-f key=value] [-F key=value] [--jq expr] [-H "Accept: …"], every option and its value as two separate words';
 
-/** Parses gh api options like pflag does (clusters such as -iXPATCH included). @param {string[]} args */
+/**
+ * Parses only the canonical gh api form (F1); any other spelling is an error.
+ * @param {string[]} args
+ */
 function parseApi(args) {
   /** @type {string | null} */
   let method = null;
   /** @type {string | null} */
-  let input = null;
+  let jq = null;
   /** @type {string[]} */
   const positional = [];
   /** @type {{ flag: string, key: string, value: string }[]} */
   const fields = [];
-  /** @param {string} flag @param {string} value */
-  const take = (flag, value) => {
-    if (flag === 'X') method = value.toUpperCase();
-    else if (flag === 'input') input = value;
-    else if (flag === 'f' || flag === 'F') {
-      const eq = value.indexOf('=');
-      fields.push({ flag, key: eq < 0 ? value : value.slice(0, eq), value: eq < 0 ? '' : value.slice(eq + 1) });
-    }
-  };
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
-    if (a === '--') {
-      positional.push(...args.slice(i + 1));
-      break;
-    }
-    if (a.startsWith('--')) {
-      const eq = a.indexOf('=');
-      const name = eq < 0 ? a : a.slice(0, eq);
-      if (Object.hasOwn(API_LONG_VALUE, name)) take(API_LONG_VALUE[name], eq < 0 ? args[++i] ?? '' : a.slice(eq + 1));
-      else if (!API_LONG_BOOL.has(name) || eq >= 0) return { error: `unknown gh api option ${name}` };
+    if (!a.startsWith('-')) {
+      positional.push(a);
       continue;
     }
-    if (a.startsWith('-') && a.length > 1) {
-      for (let j = 1; j < a.length; j += 1) {
-        if (API_SHORT_BOOL.has(a[j])) continue;
-        if (!API_SHORT_VALUE.has(a[j])) return { error: `unknown gh api option -${a[j]}` };
-        take(a[j], j + 1 < a.length ? a.slice(j + 1) : args[++i] ?? '');
-        break;
-      }
-      continue;
-    }
-    positional.push(a);
+    const value = args[i + 1];
+    if (value === undefined) return { error: `${a} needs a value` };
+    i += 1;
+    if (a === '-X' || a === '--method') {
+      if (!API_METHODS.has(value)) return { error: `method must be one of GET, POST, PATCH, PUT, DELETE, not "${value}"` };
+      method = value;
+    } else if (Object.hasOwn(API_FIELD_FLAGS, a)) {
+      const eq = value.indexOf('=');
+      const key = eq < 0 ? value : value.slice(0, eq);
+      if (eq < 0 || !/^[a-z_[\]]+$/.test(key)) return { error: `field "${value}" must be key=value with a plain key` };
+      fields.push({ flag: API_FIELD_FLAGS[a], key, value: value.slice(eq + 1) });
+    } else if (a === '--jq' || a === '-q') jq = value;
+    else if (a === '-H') {
+      if (!/^Accept:\s*\S/i.test(value)) return { error: 'only an Accept header is allowed' };
+    } else return { error: `${a} is not allowed${a === '--paginate' ? ' (page with ?page=N)' : ''}` };
   }
-  return { method, positional, fields, input };
+  return { method, jq, positional, fields };
 }
 
 const R = 'repos/[^/]+/[^/]+';
-/** GET endpoints agents may read directly; everything else may carry text by other people. */
+/** GET endpoints agents may read directly (F4); everything else may carry text by other people. */
 const READABLE = [
-  `${R}`, `${R}/pulls/\\d+/files`, `${R}/commits(/[^/]+(/(check-runs|status|statuses))?)?`, `${R}/actions(/.*)?`,
-  `${R}/milestones(/\\d+)?`, `${R}/labels`, `${R}/contents(/.*)?`, `${R}/branches(/.*)?`, `${R}/compare/.+`,
-  `${R}/check-runs(/.*)?`, `${R}/check-suites(/.*)?`, `${R}/git(/.*)?`, 'user',
+  `${R}`, `${R}/pulls/\\d+/files`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
+  `${R}/check-suites/\\d+`, `${R}/actions/runs/\\d+/jobs`, `${R}/actions/jobs/\\d+/logs`, `${R}/milestones`,
+  `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/.+`,
 ].map((p) => new RegExp(`^${p}$`, 'i'));
 const SETTINGS = new RegExp(`^${R}(/.+)?/(rulesets|secrets|protection|hooks|keys)(/|$)`, 'i');
 
 /** @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
 function checkApi(args, ctx) {
   const parsed = parseApi(args);
-  if ('error' in parsed) return deny(`${parsed.error}; the guard cannot check this gh api call.`);
-  const { method: explicit, positional, fields, input } = parsed;
-  if (positional.length === 0) return ALLOW;
-  if (positional.length > 1) return deny('gh api takes one endpoint.');
+  if ('error' in parsed) return deny(`${parsed.error}; ${API_CANONICAL}.`);
+  const { method: explicit, jq, positional, fields } = parsed;
+  if (positional.length !== 1) return deny(`gh api takes exactly one endpoint; ${API_CANONICAL}.`);
   if (positional[0].includes('#')) return deny('gh api endpoints must not contain #.');
   const endpoint = positional[0].replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\/+/, '').split('?')[0];
   if (endpoint.endsWith('/')) return deny('gh api endpoints must not end with /.');
-  const method = explicit ?? (fields.length > 0 || input !== null ? 'POST' : 'GET');
+  const method = explicit ?? (fields.length > 0 ? 'POST' : 'GET');
   if (/^graphql$/i.test(endpoint)) return deny('gh api graphql is not allowed; use REST endpoints (and gh-read for issue/PR text).');
   const literal = endpoint.replace(/\{(owner|repo|branch)\}/g, 'x');
   if (/[%\\{}\s]|(^|\/)\.\.?(\/|$)|\/\/|:owner|:repo/.test(literal)) {
     return deny('spell the gh api endpoint out literally, without escapes or dot segments.');
   }
   if (SETTINGS.test(literal)) return deny('rulesets, secrets, branch protection, hooks and keys belong to the founder.');
-  if (/(^|\/)merges?(\/|$)/i.test(literal)) return deny(NO_MERGE);
-  if (method === 'GET' || method === 'HEAD') {
+  if (/(^|\/)merges?(\/|$)|(^|\/)ccr(\/|$)|auto_merge/i.test(literal)) return deny(`${NO_MERGE} Enqueueing goes through bin/enqueue.mjs.`);
+  if (fields.some((f) => f.key === 'body') && /\/(issues|pulls)\/\d+$/i.test(literal)) {
+    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
+  }
+  if (method === 'GET') {
+    if (/^user$/i.test(literal)) return jq === '.login' ? ALLOW : deny('read the user only with --jq .login.');
     return READABLE.some((r) => r.test(literal)) ? ALLOW : deny(`gh api ${endpoint} is not on the guard's read list; ${READ_VIA_GH_READ}`);
+  }
+  if (/\/(issues|pulls)\/comments\/\d+$|\/pulls\/\d+\/reviews\/\d+(\/|$)/i.test(literal)) {
+    return deny('agents never edit or delete comments or reviews.');
+  }
+  if (/\/pulls\/\d+\/reviews(\/|$)/i.test(literal)) {
+    return deny('agents never post GitHub reviews; report to the orchestrator and comment on issues/<n>/comments.');
   }
   if (endpoint !== literal) return deny('spell owner and repo out in gh api writes, without {owner}/{repo}.');
   let repo;
@@ -639,29 +710,11 @@ function checkApi(args, ctx) {
   }
   const writable = new RegExp(`^repos/${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(issues|pulls|labels|milestones)(/|$)`, 'i');
   if (!writable.test(endpoint)) return deny(`gh api writes are allowed only on issues, pulls, labels and milestones of ${repo}.`);
-  if (/\/(issues|pulls)\/comments\/\d+$/i.test(endpoint) && method !== 'POST') return deny('agents never edit or delete comments.');
-  if (/\/pulls\/\d+\/reviews\/\d+(\/.*)?$/i.test(endpoint) && !/\/events$/i.test(endpoint) && method !== 'POST') {
-    return deny('agents never edit, delete or dismiss reviews.');
-  }
-  if (/\/(issues|pulls)\/\d+$/i.test(endpoint) && method !== 'POST' && (input !== null || fields.some((f) => f.key === 'body'))) {
-    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
-  }
-  if (fields.some((f) => f.key === 'event' && /^approve$/i.test(f.value))) return deny('agents never approve pull requests.');
-  if (/\/reviews(\/|$)/i.test(endpoint)) {
-    if (input !== null) return deny('send reviews with -f fields, not --input.');
-    if (fields.some((f) => f.key === 'event' && !/^(COMMENT|REQUEST_CHANGES)$/i.test(f.value))) {
-      return deny('a review event must be literally COMMENT or REQUEST_CHANGES.');
-    }
-  }
   for (const f of fields) {
     if (f.flag === 'F' && f.value.startsWith('@')) {
       const problem = fileProblem(f.value.slice(1), ctx);
       if (problem) return deny(problem);
     }
-  }
-  if (input !== null) {
-    const problem = fileProblem(input, ctx);
-    if (problem) return deny(problem);
   }
   return ALLOW;
 }
@@ -695,7 +748,7 @@ function checkCurl(raw) {
 }
 
 const MCP_BLOCKED =
-  /merge|push_files|create_or_update_file|delete_file|create_branch|update_ref|release|tag|secret|ruleset|protection|workflow|repositor|fork|collaborator|hook|team|org|dismiss|minimize|(update|delete|edit)_\w*comment|comment\w*_(update|delete|edit)/i;
+  /merge|push_files|create_or_update_file|delete_file|create_branch|update_ref|release|tag|secret|ruleset|protection|workflow|repositor|fork|collaborator|hook|team|org|dismiss|minimize|review|(update|delete|edit)_\w*comment|comment\w*_(update|delete|edit)/i;
 const MCP_TEXT_READ =
   /^(get|list|search|read)_.*(issue|pull|comment|review|discussion|notification)|(issue|pull_request|comment|review|discussion|notification)s?_(read|get|list|search)/i;
 const MCP_CODE_READ = /pull_request_(files|diff|status)$/i;
@@ -728,12 +781,13 @@ function checkFileEdit(toolInput, deps) {
 /** @param {string} command @param {string} cwd @param {Deps} deps @returns {Verdict} */
 function checkCommand(command, cwd, deps) {
   if (command.includes('GUARD_SELFTEST')) return deny('guard active');
+  if (/\(\(|\$\[|(^|[\s;&|()])let\s/.test(command)) return deny('shell arithmetic ((…)), $[…] and let are not allowed for agents.');
   const guardedCommand = guarded(command);
   if (guardedCommand && SUBSTITUTION.test(command)) {
-    return deny('command substitution ($(…), backticks, <(…)) next to git, gh or curl cannot be checked; write text to a file and use -F <file> / --body-file <file>.');
+    return deny('command substitution ($(…), backticks, <(…)) next to git, gh or curl cannot be checked; write text to a file and use git commit -F <file> / --body-file <file>.');
   }
-  const { segments, bodies, pipes } = parseCommand(command);
-  if (bodies.some(guarded)) return deny('a heredoc that mentions git, gh or curl cannot be checked; write the file with the Write tool.');
+  const { segments, pipes, heredoc } = parseCommand(command);
+  if (heredoc) return deny('heredocs (<<) are not allowed; write files with the Write tool and commit with git commit -F <file>.');
   for (const segment of segments) {
     const verdict = checkSegment(segment, { cwd, guardedCommand, pipes, deps });
     if (!verdict.allow) return verdict;

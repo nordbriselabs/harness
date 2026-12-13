@@ -14,18 +14,17 @@
 
 /**
  * Splits a command into segments at unquoted `;`, `|`, `&`, `(`, `)` and newlines. Drops
- * comments, records redirections and skips the bodies of quoted heredocs (returned in
- * `bodies`). `((…))` is kept as one word; `<`/`>` inside `[[ … ]]` and `let` are no redirections.
+ * comments and records redirections; `<`/`>` inside `[[ … ]]` are no redirections. Heredocs are
+ * not parsed: `heredoc` reports any unquoted `<<`, and the guard denies it.
  * @param {string} command
- * @returns {{ segments: Segment[], bodies: string[], pipes: boolean }}
+ * @returns {{ segments: Segment[], pipes: boolean, heredoc: boolean }}
  */
 export function parseCommand(command) {
   const text = command.replace(/\\\n/g, '');
   /** @type {Segment[]} */
   const segments = [];
-  /** @type {string[]} */
-  const bodies = [];
   let pipes = false;
+  let heredoc = false;
   /** @type {string[]} */
   let words = [];
   let word = '';
@@ -39,20 +38,16 @@ export function parseCommand(command) {
   let stdin = false;
   /** @type {string | null} */
   let redirectOp = null; // waiting for its target word
-  let noRedirect = false; // inside [[ … ]] or let
-  /** @type {{ delim: string, quoted: boolean, strip: boolean }[]} */
-  let heredocs = [];
+  let noRedirect = false; // inside [[ … ]]
 
   const endWord = () => {
     if (inWord) {
       if (redirectOp) {
-        if (redirectOp.startsWith('<<') && !redirectOp.startsWith('<<<')) {
-          heredocs.push({ delim: word, quoted: quotedWord, strip: redirectOp === '<<-' });
-        } else redirects.push({ op: redirectOp, target: word });
+        redirects.push({ op: redirectOp, target: word });
         redirectOp = null;
       } else {
         words.push(word);
-        if (!quotedWord && (word === '[[' || (word === 'let' && words.length === 1))) noRedirect = true;
+        if (!quotedWord && word === '[[') noRedirect = true;
         if (!quotedWord && word === ']]') noRedirect = false;
       }
     }
@@ -71,30 +66,6 @@ export function parseCommand(command) {
     stdin = piped;
     if (piped) pipes = true;
   };
-  /** Skips the bodies of pending quoted heredocs after the newline at `i`; returns the new index. */
-  const skipHeredocs = (/** @type {number} */ i) => {
-    const pending = heredocs;
-    heredocs = [];
-    if (pending.length === 0 || pending.some((h) => !h.quoted)) return i; // unquoted: parse the body
-    let pos = i + 1;
-    for (const h of pending) {
-      const start = pos;
-      let bodyEnd = text.length;
-      while (pos <= text.length) {
-        const end = text.indexOf('\n', pos);
-        const line = text.slice(pos, end < 0 ? text.length : end);
-        const lineStart = pos;
-        pos = end < 0 ? text.length + 1 : end + 1;
-        if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) {
-          bodyEnd = lineStart;
-          break;
-        }
-      }
-      bodies.push(text.slice(start, bodyEnd));
-    }
-    return pos - 1;
-  };
-
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (quote) {
@@ -126,20 +97,7 @@ export function parseCommand(command) {
       while (i + 1 < text.length && text[i + 1] !== '\n') i += 1;
       continue;
     }
-    if (c === '(' && text[i + 1] === '(') {
-      let depth = 0;
-      let j = i;
-      for (; j < text.length; j += 1) {
-        if (text[j] === '(') depth += 1;
-        else if (text[j] === ')' && --depth === 0) break;
-      }
-      const chunk = text.slice(i, j + 1);
-      word += chunk;
-      raw += chunk;
-      inWord = true;
-      i = j;
-      continue;
-    }
+    if (c === '<' && text[i + 1] === '<') heredoc = true;
     if (!noRedirect && (c === '<' || c === '>' || (c === '&' && text[i + 1] === '>'))) {
       if (inWord && !quotedWord && /^\d+$/.test(word)) {
         word = '';
@@ -154,7 +112,6 @@ export function parseCommand(command) {
     }
     if (c === '\n') {
       endSegment();
-      i = skipHeredocs(i);
       continue;
     }
     if (c === '|') {
@@ -186,7 +143,7 @@ export function parseCommand(command) {
     raw += c;
   }
   endSegment();
-  return { segments, bodies, pipes };
+  return { segments, pipes, heredoc };
 }
 
 /** @param {string} command @returns {Segment[]} */
