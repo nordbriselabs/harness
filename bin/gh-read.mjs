@@ -112,7 +112,7 @@ export function parseRemote(url) {
 }
 
 /** @param {string} endpoint */
-function ghJson(endpoint) {
+export function ghJson(endpoint) {
   // Never surface response content: only the endpoint and exit status leave this function.
   let raw;
   try {
@@ -128,7 +128,7 @@ function ghJson(endpoint) {
   }
 }
 
-function originRepo() {
+export function originRepo() {
   try {
     return parseRemote(execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   } catch {

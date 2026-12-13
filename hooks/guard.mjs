@@ -66,6 +66,8 @@ const HOME_PROTECTED = [
 const home = (deps) => deps.env.HOME || homedir();
 /** @param {Deps} deps */
 const pluginRoot = (deps) => deps.env.CLAUDE_PLUGIN_ROOT || '/nonexistent/claude-plugin-root';
+/** Where the harness tools live. Today the plugin's bin dir; a later task moves it into the project. @param {Deps} deps */
+const harnessBinDir = (deps) => path.join(pluginRoot(deps), 'bin');
 /** `to` relative to `from` with `/` separators, or null when `to` is outside. @param {string} from @param {string} to */
 function inside(from, to) {
   const rel = path.relative(from, to);
@@ -446,6 +448,12 @@ function checkNode(args, ctx) {
   }
   const script = args[i];
   if (script === undefined) return ALLOW;
+  if (path.resolve(ctx.cwd, expandWord(script, ctx.deps)) === path.join(harnessBinDir(ctx.deps), 'enqueue.mjs')) {
+    const rest = args.slice(i + 1);
+    return rest.length === 2 && /^[1-9]\d*$/.test(rest[0]) && /^[0-9a-f]{40}$/.test(rest[1])
+      ? ALLOW
+      : deny('enqueue.mjs takes exactly two arguments: a PR number without leading zero and the 40-char lowercase hex SHA.');
+  }
   if (/^(\$CLAUDE_PLUGIN_ROOT|\$\{CLAUDE_PLUGIN_ROOT\})\//.test(script) && !/(^|\/)\.\.(\/|$)/.test(script)) return ALLOW;
   if (ctx.deps.env.CLAUDE_PLUGIN_ROOT && inside(ctx.deps.env.CLAUDE_PLUGIN_ROOT, path.resolve(ctx.cwd, script)) !== null) return ALLOW;
   const problem = projectFileProblem(script, ctx);

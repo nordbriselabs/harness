@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { decide, isActive, splitCommand } from './guard.mjs';
 import { isRulePath } from './rule-paths.mjs';
 
+const SHA = 'a'.repeat(40);
 const ACTIVE = { HARNESS_AUTONOMOUS: '1', HOME: '/home/u' };
 
 /** @param {object} [over] */
@@ -664,7 +665,7 @@ describe('fix round 3 (Bash allowlist)', () => {
     'git status', 'git diff', 'git add -A', 'git commit -F /tmp/msg', 'git push -u origin HEAD',
     'git fetch origin && git merge origin/main --no-edit', 'git checkout -b claude/12-foo',
     'npm ci && npm test', 'pnpm test', 'go test ./...', 'node --test', 'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
-    'node ${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 abc123', './scripts/check.sh', 'ls -la src', 'grep -rn foo src | head -20',
+    `node \${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 ${SHA}`, './scripts/check.sh', 'ls -la src', 'grep -rn foo src | head -20',
     'cat package.json | jq .scripts', 'mkdir -p src/new && touch src/new/a.ts', 'rm -rf dist', 'cp src/a.ts src/b.ts',
     'echo hi > /tmp/out.txt', 'npm test 2>&1 | tail -50', 'cd server && go vet ./...',
     'gh api repos/o/r/issues -f title=t -f body=b', 'gh api repos/o/r/issues/3/comments -f body=b',
@@ -743,7 +744,7 @@ describe('fix round 4 (raw-text checks, option allowlists)', () => {
     assert.match(blocked('gh api repos/{owner}/{repo}/pulls/3/files'), /brace/);
   });
   it('B1: quoted #, the allowed variables and quoted placeholders stay allowed', () => {
-    for (const c of ['git commit -m "fix #12"', 'grep -rn "# TODO" src', 'echo $? $HOME ${HOME}', 'node ${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 abc']) {
+    for (const c of ['git commit -m "fix #12"', 'grep -rn "# TODO" src', 'echo $? $HOME ${HOME}', `node \${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 ${SHA}`]) {
       allowed(c);
     }
   });
@@ -846,4 +847,38 @@ describe('post-cap fix (exec runs only build tools)', () => {
   for (const c of ['pnpm exec tsc --noEmit', 'npm exec tsc -- --noEmit', 'npx tsc --noEmit', 'npx eslint src']) {
     it(`allows ${JSON.stringify(c)}`, () => allowed(c));
   }
+});
+
+describe('enqueue.mjs argument shape', () => {
+  const E = 'node $CLAUDE_PLUGIN_ROOT/bin/enqueue.mjs';
+  it('allows a positive integer and a 40-char lowercase hex SHA', () => {
+    allowed(`${E} 12 ${SHA}`);
+    allowed(`${E} 1 0123456789abcdef0123456789abcdef01234567`);
+    allowed(`node /x/bin/enqueue.mjs 12 ${SHA}`, makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
+  });
+  for (const [name, args] of [
+    ['a non-hex SHA', `12 ${'g'.repeat(40)}`],
+    ['an uppercase SHA', `12 ${'A'.repeat(40)}`],
+    ['a short SHA', '12 abc123'],
+    ['a missing argument', '12'],
+    ['no arguments', ''],
+    ['an extra argument', `12 ${SHA} extra`],
+    ['zero', `0 ${SHA}`],
+    ['a leading zero', `012 ${SHA}`],
+    ['a negative number', `-1 ${SHA}`],
+    ['a non-number', `abc ${SHA}`],
+    ['a swapped order', `${SHA} 12`],
+  ]) {
+    it(`denies ${name}`, () => { blocked(`${E} ${args}`); });
+  }
+  it('denies option tricks and path tricks that reach enqueue.mjs', () => {
+    blocked(`${E} 12 ${SHA} --force`);
+    blocked(`node $CLAUDE_PLUGIN_ROOT/bin/./enqueue.mjs 12`);
+    blocked(`node /x/bin/../bin/enqueue.mjs 12`, makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
+    blocked(`node --no-warnings $CLAUDE_PLUGIN_ROOT/bin/enqueue.mjs 12`);
+  });
+  it('keeps direct auto_merge calls denied', () => {
+    blocked('gh api -X PUT repos/o/r/pulls/3/ccr/auto_merge -f merge_method=squash');
+    blocked('gh api --method PUT repos/o/r/pulls/3/ccr/auto_merge');
+  });
 });
