@@ -4,6 +4,13 @@
 - Status: Entwurf, wartet auf Freigabe durch den Gründer
 - Betroffene Repos: `harness` (neu), `heimro`, `open-clubmanager`, `hq`
 
+> **Stand nach dem Spike:** Ansatz A (Plugin) ist ersetzt. Plugins laden in Cloud-Läufen nicht.
+> `bin/install.mjs` kopiert das Harness nach `.claude/` ins Projekt, Updates kommen als PR. Siehe
+> `docs/plans/2026-12-13-agent-harness.md`, Abschnitt „Änderung nach dem Spike“, und
+> `docs/spike-2026-12.md`. Der Guard ist nur mit
+> `HARNESS_AUTONOMOUS=1` aktiv, nicht über `CLAUDE_CODE_REMOTE`. Wo dieses Dokument Plugin oder
+> `CLAUDE_CODE_REMOTE=true` nennt, gilt das.
+
 ## 1. Worum es geht
 
 nordbriselabs baut seine App-Projekte mit KI-Agents. Heute hat jedes Projekt seinen eigenen
@@ -187,9 +194,10 @@ Schritt 2 (offene PRs) und endet.
 
 1. Prüft `autopilot-stop` und setzt die Sperre `autopilot-running`. Eine Sperre ohne Lauf verfällt
    nach 3 Stunden.
-2. **Offene PRs zuerst:** CI rot → beheben. Review-Findings → beheben. Nicht aktuell → `main`
-   hineinmergen (nie rebasen). Grün und reviewt → Auto-Merge einschalten (Squash). Ein PR, der nach
-   3 Fix-Runden nicht sauber ist, wird geschlossen, und das Issue wird kleiner neu geschnitten.
+2. **Offene PRs zuerst:** CI rot → beheben. Review-Findings → beheben. Konflikt mit `main` →
+   `main` hineinmergen (nie rebasen); nur veraltet reicht nicht, die Merge Queue prüft gegen
+   `main`. Grün und reviewt → Auto-Merge einschalten (Squash). Ein PR, der nach 3 Fix-Runden
+   nicht sauber ist, wird geschlossen, und das Issue wird kleiner neu geschnitten.
 3. **Milestone-Pflege:** Fristen aus Abschnitt 4 prüfen. Bei Bedarf einen Vorschlag erstellen.
 4. **Neue Arbeit:** bis zu 3 Issues gleichzeitig. Reihenfolge: Security, Bugs, `prio`, laufender
    Milestone.

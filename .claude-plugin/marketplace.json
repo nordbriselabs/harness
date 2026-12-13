@@ -1,1 +1,12 @@
-{ "name": "nordbriselabs", "owner": { "name": "nordbriselabs" }, "plugins": [ { "name": "harness", "source": "./", "description": "Spike" } ] }
+{
+  "name": "nordbriselabs",
+  "owner": { "name": "nordbriselabs" },
+  "plugins": [
+    {
+      "name": "harness",
+      "source": "./",
+      "description": "Autonomous agent harness for nordbriselabs projects: guard, filtered reads, auto-merge, orchestrator, milestone proposals."
+    }
+  ]
+}
+

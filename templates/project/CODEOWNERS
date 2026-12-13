@@ -1,0 +1,16 @@
+# Copy to .github/CODEOWNERS. Changes to rule files need the founder's review.
+# Only rule paths are listed: normal bot PRs must merge without the founder.
+# Patterns without a leading slash match at any depth.
+CLAUDE.md @Waschndolos
+LEITLINIE.md @Waschndolos
+.claude/ @Waschndolos
+.github/ @Waschndolos
+LICENSE* @Waschndolos
+LICENCE* @Waschndolos
+NOTICE* @Waschndolos
+CODEOWNERS @Waschndolos
+app.json @Waschndolos
+app.config.* @Waschndolos
+eas.json @Waschndolos
+**/src-tauri/tauri.conf.json @Waschndolos
+.mcp.json @Waschndolos

@@ -1,0 +1,26 @@
+# CI for <projekt>. Copy to .github/workflows/ci.yml.
+# Keep exactly these two triggers. The checks run untrusted PR code, so they must never run
+# with the base repo's write token or secrets (see the note in guardrails.yml).
+name: ci
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  guardrails:
+    uses: nordbriselabs/harness/.github/workflows/guardrails.yml@main
+    # with:
+    #   migrations-path: <path>/migrations/
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Replace this step with the checks of <projekt> (build, lint, tests).
+      # It fails on purpose until then, so no project runs without checks.
+      - name: Project checks
+        run: |
+          echo "::error::ci.yml: project checks for <projekt> are missing"
+          exit 1

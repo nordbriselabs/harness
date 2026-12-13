@@ -1,0 +1,45 @@
+# Reusable workflow. Callers MUST trigger it via `pull_request` or `merge_group`, NEVER via
+# `pull_request_target`: the project checkout is untrusted PR code. The checks run from a
+# separate checkout of the harness (.harness), never from scripts in the PR checkout.
+name: guardrails
+on:
+  workflow_call:
+    inputs:
+      migrations-path:
+        description: Directory of migrations that must not change once on the base, e.g. server/internal/db/migrations/
+        type: string
+        required: false
+        default: ''
+    outputs:
+      touches-rule-paths:
+        description: 'true if the diff touches a rule file (CLAUDE.md, .github/**, ...), else false'
+        value: ${{ jobs.guardrails.outputs.touches-rule-paths }}
+permissions:
+  contents: read
+jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    outputs:
+      touches-rule-paths: ${{ steps.check.outputs.touches-rule-paths }}
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout harness (trusted scripts)
+        uses: actions/checkout@v4
+        with:
+          repository: nordbriselabs/harness
+          ref: main
+          path: .harness
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check diff
+        id: check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MIGRATIONS_PATH: ${{ inputs.migrations-path }}
+        run: node .harness/scripts/check-diff.mjs

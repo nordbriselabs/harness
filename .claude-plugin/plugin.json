@@ -1,1 +1,6 @@
-{ "name": "harness", "version": "0.0.1", "description": "Spike: plugin load test" }
+{
+  "name": "harness",
+  "version": "0.1.0",
+  "description": "Autonomous agent harness for nordbriselabs projects: guard, filtered reads, auto-merge, orchestrator, milestone proposals.",
+  "license": "MIT"
+}
