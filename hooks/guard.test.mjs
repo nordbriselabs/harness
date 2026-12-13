@@ -1,6 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { decide, isActive, splitCommand } from './guard.mjs';
@@ -289,14 +292,14 @@ describe('web and MCP', () => {
     for (const n of [
       'merge_pull_request', 'push_files', 'create_or_update_file', 'update_issue_comment', 'create_release',
       'issue_read', 'get_issue', 'list_issues', 'get_issue_comments', 'pull_request_read', 'list_pull_requests',
-      'search_issues', 'get_pull_request_reviews',
+      'search_issues', 'get_pull_request_reviews', 'list_commits',
     ]) {
       assert.equal(mcp(n).allow, false, n);
     }
     assert.equal(mcp('create_pull_request_review', { event: 'APPROVE' }).allow, false);
   });
   it('allows diffs, files and ordinary writes', () => {
-    for (const n of ['create_pull_request', 'add_issue_comment', 'create_issue', 'get_pull_request_files', 'get_pull_request_diff', 'list_commits']) {
+    for (const n of ['create_pull_request', 'add_issue_comment', 'create_issue', 'get_pull_request_files', 'get_pull_request_diff']) {
       assert.equal(mcp(n).allow, true, n);
     }
     assert.equal(mcp('pull_request_read', { method: 'get_diff' }).allow, true);
@@ -906,5 +909,151 @@ describe('vendored harness tools (.claude/harness/bin)', () => {
     blocked('node .claude/harness/bin/ENQUEUE.mjs 12');
     allowed('node .claude/harness/bin/Sync.mjs');
     allowed(`node .claude/harness/bin/Enqueue.mjs 12 ${SHA}`);
+  });
+});
+
+describe('final review fixes', () => {
+  /** @param {string} name @param {object} [input] @param {any} [deps] */
+  const mcp = (name, input = {}, deps = makeDeps()) => decide({ tool_name: `mcp__github__${name}`, tool_input: input }, deps);
+
+  describe('1: no external text through allowed reads', () => {
+    it('denies gh search, gh repo and gh release view', () => {
+      for (const c of [
+        'gh search code foo', 'gh search repos foo', 'gh search commits foo', 'gh repo view', 'gh repo view evil/x',
+        'gh repo list evil', 'gh repo clone evil/x', 'gh release view v1', 'gh label clone evil/x',
+      ]) {
+        blocked(c);
+      }
+    });
+    it('denies gh commands aimed at another repository, except issue create', () => {
+      for (const c of [
+        'gh pr diff 3 -R evil/x', 'gh pr diff 3 --repo evil/x', 'gh pr diff 3 --repo=evil/x', 'gh pr checks 3 -Revil/x',
+        'gh run view 5 --log -R evil/x', 'gh release download v1 -R evil/x', 'gh pr diff https://github.com/evil/x/pull/3',
+        'gh pr checkout https://github.com/evil/x/pull/3', 'gh run view https://github.com/evil/x/actions/runs/5',
+      ]) {
+        blocked(c);
+      }
+      allowed('gh issue create --repo nordbriselabs/harness --title t --label from:r --body-file /tmp/b.md');
+      allowed('gh pr diff 3');
+      allowed('gh release list');
+    });
+    it('reads repo, contents, branches and refs only of origin', () => {
+      for (const c of [
+        'gh api repos/evil/x', 'gh api repos/evil/x/contents/README.md', 'gh api repos/evil/x/branches',
+        'gh api repos/evil/x/branches/main', 'gh api repos/evil/x/git/refs/heads/main', 'gh api repos/o/evil/contents/a',
+        'gh api repos/evil/r/contents/a', 'gh api repos/evil/x/milestones', 'gh api repos/evil/x/labels',
+        'gh api repos/evil/x/pulls/3/files', 'gh api "repos/{owner}/x/contents/a"', 'gh api "repos/evil/{repo}/contents/a"',
+      ]) {
+        blocked(c);
+      }
+      for (const c of [
+        'gh api repos/o/r', 'gh api repos/O/R/contents/a.ts', 'gh api repos/o/r/branches', 'gh api repos/o/r/git/refs/heads/main',
+        'gh api "repos/{owner}/{repo}" --jq .full_name', 'gh api "repos/{owner}/{repo}/milestones?state=all"',
+        'gh api "repos/{owner}/{repo}/contents/docs/a.md"', 'gh api repos/o/r/milestones',
+      ]) {
+        allowed(c);
+      }
+    });
+    it('denies repo reads when origin cannot be read', () => {
+      const deps = makeDeps({ repo: () => { throw new Error('no origin'); } });
+      blocked('gh api repos/o/r/contents/a', deps);
+    });
+    it('denies git fetch from anything but origin', () => {
+      for (const c of ['git fetch https://github.com/evil/x main', 'git fetch evil', 'git fetch --all', 'git fetch git@github.com:evil/x']) {
+        blocked(c);
+      }
+      allowed('git fetch origin');
+      allowed('git fetch');
+      allowed('git fetch origin main');
+    });
+    it('denies MCP commit and search reads and file reads outside origin', () => {
+      for (const n of ['list_commits', 'get_commit', 'search_code', 'search_repositories', 'search_users', 'search_commits']) {
+        assert.equal(mcp(n, { owner: 'o', repo: 'r' }).allow, false, n);
+      }
+      assert.equal(mcp('get_file_contents', { owner: 'evil', repo: 'x', path: 'README.md' }).allow, false);
+      assert.equal(mcp('get_file_contents', { owner: 'o', repo: 'x', path: 'a' }).allow, false);
+      assert.equal(mcp('get_file_contents', { path: 'a' }).allow, false);
+      assert.equal(mcp('get_file_contents', { owner: 'o', repo: 'r', path: 'a' }, makeDeps({ repo: () => { throw new Error('x'); } })).allow, false);
+      assert.equal(mcp('get_file_contents', { owner: 'O', repo: 'R', path: 'src/a.ts' }).allow, true);
+    });
+    it('denies any GitHub MCP call aimed at another repository', () => {
+      assert.equal(mcp('get_pull_request_diff', { owner: 'evil', repo: 'x', pullNumber: 3 }).allow, false);
+      assert.equal(mcp('list_branches', { owner: 'evil', repo: 'x' }).allow, false);
+      assert.equal(mcp('get_pull_request_diff', { owner: 'o', repo: 'r', pullNumber: 3 }).allow, true);
+    });
+  });
+
+  describe('2: founder controls stay in place', () => {
+    it('denies removing on-hold or autopilot-stop with gh issue/pr edit', () => {
+      for (const c of [
+        'gh issue edit 3 --remove-label on-hold', 'gh issue edit 3 --remove-label=on-hold', 'gh pr edit 3 --remove-label autopilot-stop',
+        'gh issue edit 3 --remove-label bug,on-hold', 'gh issue edit 3 --remove-label "bug, On-Hold"', 'gh issue edit 3 --remove-label AUTOPILOT-STOP',
+        'gh issue edit 3 --remove-lab on-hold', 'gh issue edit 3 --remove on-hold', 'gh pr edit 3 --add-label x --remove-label=bug,autopilot-stop',
+        'gh label edit on-hold --name x', 'gh label edit Autopilot-Stop --name x',
+      ]) {
+        blocked(c);
+      }
+      allowed('gh issue edit 3 --add-label on-hold');
+      allowed('gh issue edit 3 --add-label autopilot-stop');
+      allowed('gh issue edit 3 --remove-label bug');
+      allowed('gh pr edit 3 --remove-label prio');
+    });
+    it('denies API deletes, renames and label-set replacements of founder labels', () => {
+      for (const c of [
+        'gh api -X DELETE repos/o/r/issues/3/labels/on-hold', 'gh api -X DELETE repos/o/r/issues/3/labels/Autopilot-Stop',
+        'gh api -X DELETE repos/o/r/labels/on-hold', 'gh api -X DELETE repos/o/r/labels/autopilot-stop',
+        'gh api -X PATCH repos/o/r/labels/on-hold -f new_name=x', 'gh api -X DELETE repos/o/r/issues/3/labels',
+        'gh api -X PUT repos/o/r/issues/3/labels -f "labels[]=bug"', 'gh api -X PATCH repos/o/r/issues/3 -f "labels[]=bug"',
+        'gh api -X POST repos/o/r/issues/3 -f "labels[]=bug"',
+      ]) {
+        blocked(c);
+      }
+      allowed('gh api -X POST repos/o/r/issues/3/labels -f "labels[]=on-hold"');
+      allowed('gh api -X POST repos/o/r/issues/3/labels -f "labels[]=autopilot-stop"');
+      allowed('gh api -X DELETE repos/o/r/issues/3/labels/bug');
+      allowed('gh api -X PATCH repos/o/r/issues/3 -f state=closed');
+      allowed('gh api -X POST repos/o/r/issues -f title=t -f "labels[]=on-hold"');
+    });
+    it('denies MCP label removals and label-set replacements', () => {
+      assert.equal(mcp('remove_issue_label', { owner: 'o', repo: 'r', issue_number: 3, label: 'on-hold' }).allow, false);
+      assert.equal(mcp('update_issue', { owner: 'o', repo: 'r', issue_number: 3, labels: ['bug'] }).allow, false);
+      assert.equal(mcp('issue_write', { method: 'update', owner: 'o', repo: 'r', issue_number: 3, labels: ['bug'] }).allow, false);
+      assert.equal(mcp('label_write', { method: 'delete', owner: 'o', repo: 'r', name: 'Autopilot-Stop' }).allow, false);
+      assert.equal(mcp('issue_write', { method: 'create', owner: 'o', repo: 'r', title: 't', labels: ['on-hold'] }).allow, true);
+      assert.equal(mcp('remove_issue_label', { owner: 'o', repo: 'r', issue_number: 3, label: 'bug' }).allow, true);
+    });
+  });
+
+  describe('4: guard-entry.mjs fails closed', () => {
+    const entry = fileURLToPath(new URL('./guard-entry.mjs', import.meta.url));
+    /** @param {string} file @param {string} stdin @param {Record<string, string>} env */
+    const run = (file, stdin, env) =>
+      spawnSync(process.execPath, [file], { input: stdin, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', CLAUDE_PROJECT_DIR: '/nonexistent', ...env } });
+    const call = (/** @type {string} */ command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
+    it('behaves like the guard', () => {
+      assert.equal(run(entry, call('ls'), ACTIVE).status, 0);
+      const res = run(entry, call('echo GUARD_SELFTEST'), ACTIVE);
+      assert.equal(res.status, 2);
+      assert.match(res.stderr, /guard active/);
+      assert.equal(run(entry, 'not json', ACTIVE).status, 2);
+      assert.equal(run(entry, call('git push origin main'), {}).status, 0);
+    });
+    it('exits 2 with a generic message when the guard cannot load', () => {
+      for (const guard of [null, 'throw new Error("boom");\n', 'export const x = ;\n', 'export function runHook() { throw new Error("x"); }\n']) {
+        const dir = mkdtempSync(path.join(tmpdir(), 'guard-entry-'));
+        try {
+          copyFileSync(entry, path.join(dir, 'guard-entry.mjs'));
+          if (guard !== null) writeFileSync(path.join(dir, 'guard.mjs'), guard);
+          for (const env of [ACTIVE, {}]) {
+            const res = run(path.join(dir, 'guard-entry.mjs'), call('ls'), env);
+            assert.equal(res.status, 2, String(guard));
+            assert.match(res.stderr, /harness guard/i);
+            assert.doesNotMatch(res.stderr, /boom|at file:/);
+          }
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    });
   });
 });

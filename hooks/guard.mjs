@@ -18,7 +18,7 @@
  * project scripts) can do anything that file does. This is layer 2: it stops accidents and naive
  * injected commands. The server-side ruleset on `main`, CODEOWNERS and the bot's token rights are
  * the real boundary.
- * CLI: hook JSON on stdin; exit 2 with the reason on stderr blocks the call.
+ * CLI (via hooks/guard-entry.mjs): hook JSON on stdin; exit 2 with the reason on stderr blocks the call.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -53,6 +53,9 @@ const HAS_EXPANSION = /[$`]/;
 const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (author filter).';
 const NO_MERGE = 'agents never merge; the orchestrator enqueues reviewed PRs through bin/enqueue.mjs.';
 const NOT_ALLOWED = 'is not on the harness command allowlist';
+/** The founder's control labels: agents may add them, never remove, rename or replace them. */
+const FOUNDER_LABEL = /on-hold|autopilot-stop/i;
+const FOUNDER_CONTROL = 'on-hold and autopilot-stop belong to the founder; agents never remove, rename or replace them.';
 
 // ---------------------------------------------------------------------------------------------
 // Protected paths (rule files, .git, user configuration, the project root)
@@ -648,8 +651,12 @@ function checkGit(args, ctx) {
       return checkCommit(rest);
     case 'push':
       return checkPush(rest, ctx.cwd, ctx.deps);
-    case 'fetch':
-      return rest.some((a) => /^-u/.test(a)) ? deny('git fetch -u is not allowed.') : ALLOW;
+    case 'fetch': {
+      if (rest.some((a) => /^-u/.test(a))) return deny('git fetch -u is not allowed.');
+      const remote = rest.find((a) => !a.startsWith('-'));
+      const all = rest.some((a) => longOption(a, ['--all', '--multiple']));
+      return all || (remote !== undefined && remote !== 'origin') ? deny('git fetch only from origin: git fetch origin [branch].') : ALLOW;
+    }
     case 'merge': {
       const ok = rest.filter((a) => a !== '--no-edit');
       return ok.length === 1 && ['origin/main', 'main'].includes(ok[0]) ? ALLOW : deny('git merge only origin/main or main, optionally with --no-edit.');
@@ -801,14 +808,12 @@ const GH_ALLOWED = {
   auth: ['status'],
   pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'update-branch'],
   issue: ['create', 'comment', 'edit', 'close', 'reopen', 'develop'],
-  label: ['list', 'create', 'edit', 'clone'],
-  release: ['list', 'view', 'download'],
-  repo: ['view', 'list', 'clone'],
+  label: ['list', 'create', 'edit'],
+  release: ['list', 'download'],
   run: ['list', 'view', 'watch', 'download'],
   workflow: ['list', 'view'],
   secret: ['list'],
   variable: ['list', 'get'],
-  search: ['code', 'repos', 'commits'],
   cache: ['list'],
   extension: ['list'],
   alias: ['list'],
@@ -840,7 +845,19 @@ function checkGh(args, ctx) {
   }
   if (!Object.hasOwn(GH_ALLOWED, group)) return deny(`gh ${group} is not allowed for agents.`);
   const allowed = GH_ALLOWED[/** @type {keyof typeof GH_ALLOWED} */ (group)];
-  if (allowed && !allowed.includes(sub)) return deny(`gh ${group} ${sub} is not allowed for agents (settings, releases, secrets).`);
+  if (allowed && !allowed.includes(sub)) return deny(`gh ${group} ${sub} is not allowed for agents (settings, releases, secrets, text by others).`);
+  // Only issue create may target another repository (wishes to nordbriselabs/harness); everything else reads or writes origin.
+  if (!(group === 'issue' && sub === 'create') && rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || /:\/\/|github\.com[/:]/i.test(a))) {
+    return deny(`gh ${group} ${sub} works only on the origin repository: no -R/--repo, no URLs.`);
+  }
+  if (group === 'label' && sub === 'edit' && rest.some((a) => FOUNDER_LABEL.test(a))) return deny(FOUNDER_CONTROL);
+  if ((group === 'issue' || group === 'pr') && sub === 'edit') {
+    for (let j = 0; j < rest.length; j += 1) {
+      if (!longOption(rest[j], ['--remove-label'])) continue;
+      const eq = rest[j].indexOf('=');
+      if (FOUNDER_LABEL.test(eq < 0 ? rest[j + 1] ?? '' : rest[j].slice(eq + 1))) return deny(FOUNDER_CONTROL);
+    }
+  }
   if ((group === 'issue' || group === 'pr') && sub === 'edit' && rest.some((a) => /^--body(-file)?(=|$)/.test(a) || /^-[bF]/.test(a))) {
     return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
   }
@@ -930,7 +947,10 @@ function checkApi(args, ctx) {
   }
   if (method === 'GET') {
     if (/^user$/i.test(literal)) return jq === '.login' ? ALLOW : deny('read the user only with --jq .login.');
-    return READABLE.some((r) => r.test(literal)) ? ALLOW : deny(`gh api ${endpoint} is not on the guard's read list; ${READ_VIA_GH_READ}`);
+    if (!READABLE.some((r) => r.test(literal))) return deny(`gh api ${endpoint} is not on the guard's read list; ${READ_VIA_GH_READ}`);
+    const [, owner, name] = /^repos\/([^/]+)\/([^/]+)/i.exec(endpoint) ?? [];
+    const problem = originProblem(owner, name, ctx.deps);
+    return problem ? deny(`gh api reads ${problem}`) : ALLOW;
   }
   if (/\/(issues|pulls)\/comments\/\d+$|\/pulls\/\d+\/reviews\/\d+(\/|$)/i.test(literal)) {
     return deny('agents never edit or delete comments or reviews.');
@@ -938,6 +958,9 @@ function checkApi(args, ctx) {
   if (/\/pulls\/\d+\/reviews(\/|$)/i.test(literal)) {
     return deny('agents never post GitHub reviews; report to the orchestrator and comment on issues/<n>/comments.');
   }
+  if (/\/labels\/(on-hold|autopilot-stop)$/i.test(literal)) return deny(FOUNDER_CONTROL);
+  if (/\/issues\/\d+\/labels$/i.test(literal) && method !== 'POST') return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
+  if (/\/issues\/\d+$/i.test(literal) && fields.some((f) => f.key.startsWith('labels'))) return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
   if (endpoint !== literal) return deny('spell owner and repo out in gh api writes, without {owner}/{repo}.');
   let repo;
   try {
@@ -954,6 +977,25 @@ function checkApi(args, ctx) {
     }
   }
   return ALLOW;
+}
+
+/**
+ * Why `owner`/`name` is not the origin repository, or null. `{owner}` and `{repo}` stand for origin
+ * (gh fills them in from the only remote; agents cannot add remotes or set a default repo).
+ * @param {string | undefined} owner @param {string | undefined} name @param {Deps} deps
+ */
+function originProblem(owner, name, deps) {
+  if (typeof owner !== 'string' || typeof name !== 'string') return 'only the origin repository; name its owner and repo.';
+  if (owner === '{owner}' && name === '{repo}') return null;
+  let origin;
+  try {
+    origin = deps.repo().toLowerCase().split('/');
+  } catch {
+    return 'only the origin repository, and the guard could not read origin.';
+  }
+  const ownerOk = owner === '{owner}' || owner.toLowerCase() === origin[0];
+  const nameOk = name === '{repo}' || name.toLowerCase() === origin[1];
+  return ownerOk && nameOk ? null : `only the origin repository ${origin.join('/')}, not ${owner}/${name}.`;
 }
 
 /** Why gh must not send this file, or null. @param {string} file @param {Ctx} ctx */
@@ -979,17 +1021,29 @@ const MCP_BLOCKED =
 const MCP_TEXT_READ =
   /^(get|list|search|read)_.*(issue|pull|comment|review|discussion|notification)|(issue|pull_request|comment|review|discussion|notification)s?_(read|get|list|search)/i;
 const MCP_CODE_READ = /pull_request_(files|diff|status)$/i;
+/** Commits and search results carry text by other people. */
+const MCP_EXTERNAL_READ = /list_commits|get_commit|(^|_)search(_|$)/i;
 
-/** @param {string} tool @param {Record<string, any>} toolInput @returns {Verdict} */
-function checkMcp(tool, toolInput) {
+/** @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
+function checkMcp(tool, toolInput, deps) {
   const name = tool.split('__').pop() ?? '';
   if (MCP_BLOCKED.test(name)) return deny(`the GitHub MCP tool ${name} is not allowed for agents.`);
   if (/"event"\s*:\s*"approve"/i.test(JSON.stringify(toolInput))) return deny('agents never approve pull requests.');
+  if ('owner' in toolInput || 'repo' in toolInput || /get_file_contents/i.test(name)) {
+    const problem = originProblem(toolInput.owner, toolInput.repo, deps);
+    if (problem) return deny(`GitHub MCP tools reach ${problem}`);
+  }
+  const method = String(toolInput.method ?? '');
+  const changes = /remove|delete|update|edit|write|set|replace|rename/i.test(`${name} ${method}`) && method !== 'create';
+  if (changes && (FOUNDER_LABEL.test(JSON.stringify(toolInput)) || (/issue/i.test(name) && 'labels' in toolInput))) {
+    return deny(`${FOUNDER_CONTROL} Add labels with the add-labels tool.`);
+  }
   if (/issue|pull_request/i.test(name) && /update|edit|write/i.test(name) && !/create/i.test(name) && 'body' in toolInput && toolInput.method !== 'create') {
     return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
   }
   if (/^pull_request_read$/i.test(name) && /^get_(diff|files|status)$/.test(String(toolInput.method ?? ''))) return ALLOW;
   if (MCP_TEXT_READ.test(name) && !MCP_CODE_READ.test(name)) return deny(READ_VIA_GH_READ);
+  if (MCP_EXTERNAL_READ.test(name)) return deny(`the GitHub MCP tool ${name} returns text by other people; read commits locally with git log.`);
   return ALLOW;
 }
 
@@ -1017,7 +1071,7 @@ export function decide(input, deps) {
   const toolInput = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (tool === 'WebFetch' || tool === 'WebSearch') return deny(`${tool} is switched off in autonomous runs.`);
   if (/^(Edit|Write|NotebookEdit|MultiEdit)$/.test(tool)) return checkFileEdit(toolInput, deps);
-  if (/^mcp__/i.test(tool) && /github/i.test(tool)) return checkMcp(tool, toolInput);
+  if (/^mcp__/i.test(tool) && /github/i.test(tool)) return checkMcp(tool, toolInput, deps);
   if (tool !== 'Bash' && tool !== 'Monitor') return ALLOW;
   if (typeof toolInput.command !== 'string') return deny('the guard could not read the command.');
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : deps.projectDir;
@@ -1043,8 +1097,13 @@ function realDeps(projectDir) {
   };
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!isActive(process.env)) process.exit(0);
+/**
+ * The hook: reads the call from stdin, writes the reason of a block to stderr and returns the
+ * exit code (0 allow, 2 block). hooks/guard-entry.mjs calls it and turns any throw into exit 2.
+ * @returns {0 | 2}
+ */
+export function runHook() {
+  if (!isActive(process.env)) return 0;
   /** @type {Verdict} */
   let verdict;
   try {
@@ -1054,7 +1113,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   } catch (error) {
     verdict = deny(`the guard could not check this call (${String(error).slice(0, 200)}); nothing ran.`);
   }
-  if (verdict.allow) process.exit(0);
+  if (verdict.allow) return 0;
   process.stderr.write(`Blocked by the harness guard: ${verdict.reason}\n`);
-  process.exit(2);
+  return 2;
 }
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(runHook());
