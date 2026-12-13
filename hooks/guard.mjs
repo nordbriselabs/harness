@@ -7,7 +7,7 @@
  * Bash and Monitor commands first pass character-level checks on the raw text (no backslash, no
  * `#` or braces outside quotes, no `$` except the allowed variables) so that the tokenizer and
  * bash cannot read the command differently. Then they are checked against an allowlist: a small shell syntax (plain words,
- * `&&`, `||`, `;`, newlines, pipes into filters, a few redirects, `$HOME`, `$CLAUDE_PLUGIN_ROOT`,
+ * `&&`, `||`, `;`, newlines, pipes into filters, a few redirects, `$HOME`,
  * `$?`) and a list of programs with their allowed forms. Everything else is denied. git and gh
  * get their own allowlists: pushes only to `claude/…`, no merges (the `automerge` workflow
  * merges), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
@@ -64,10 +64,8 @@ const HOME_PROTECTED = [
 
 /** @param {Deps} deps */
 const home = (deps) => deps.env.HOME || homedir();
-/** @param {Deps} deps */
-const pluginRoot = (deps) => deps.env.CLAUDE_PLUGIN_ROOT || '/nonexistent/claude-plugin-root';
-/** Where the harness tools live. Today the plugin's bin dir; a later task moves it into the project. @param {Deps} deps */
-const harnessBinDir = (deps) => path.join(pluginRoot(deps), 'bin');
+/** Where the vendored harness tools live (copied there by bin/install.mjs). @param {Deps} deps */
+const harnessBinDir = (deps) => path.join(deps.projectDir, '.claude', 'harness', 'bin');
 /** `to` relative to `from` with `/` separators, or null when `to` is outside. @param {string} from @param {string} to */
 function inside(from, to) {
   const rel = path.relative(from, to);
@@ -91,9 +89,7 @@ function protectedReason(abs, deps) {
 
 /** Replaces the allowed variables and a leading `~` / `~/`. @param {string} word @param {Deps} deps */
 function expandWord(word, deps) {
-  const expanded = word
-    .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home(deps))
-    .replace(/\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])/g, pluginRoot(deps));
+  const expanded = word.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home(deps));
   return expanded === '~' || expanded.startsWith('~/') ? home(deps) + expanded.slice(1) : expanded;
 }
 
@@ -448,14 +444,19 @@ function checkNode(args, ctx) {
   }
   const script = args[i];
   if (script === undefined) return ALLOW;
-  if (path.resolve(ctx.cwd, expandWord(script, ctx.deps)) === path.join(harnessBinDir(ctx.deps), 'enqueue.mjs')) {
-    const rest = args.slice(i + 1);
+  const abs = path.resolve(ctx.cwd, expandWord(script, ctx.deps));
+  const binDir = harnessBinDir(ctx.deps);
+  const rest = args.slice(i + 1);
+  if (abs === path.join(binDir, 'enqueue.mjs')) {
     return rest.length === 2 && /^[1-9]\d*$/.test(rest[0]) && /^[0-9a-f]{40}$/.test(rest[1])
       ? ALLOW
       : deny('enqueue.mjs takes exactly two arguments: a PR number without leading zero and the 40-char lowercase hex SHA.');
   }
-  if (/^(\$CLAUDE_PLUGIN_ROOT|\$\{CLAUDE_PLUGIN_ROOT\})\//.test(script) && !/(^|\/)\.\.(\/|$)/.test(script)) return ALLOW;
-  if (ctx.deps.env.CLAUDE_PLUGIN_ROOT && inside(ctx.deps.env.CLAUDE_PLUGIN_ROOT, path.resolve(ctx.cwd, script)) !== null) return ALLOW;
+  if (abs === path.join(binDir, 'sync.mjs')) {
+    return rest.length === 0 ? ALLOW : deny('sync.mjs takes no arguments.');
+  }
+  if (abs === path.join(binDir, 'install.mjs')) return deny('install.mjs is for the founder; agents update the harness with sync.mjs.');
+  if (inside(binDir, abs) !== null && !/(^|\/)\.\.(\/|$)/.test(script)) return ALLOW;
   const problem = projectFileProblem(script, ctx);
   return problem ? deny(`node: ${problem}`) : ALLOW;
 }
@@ -500,8 +501,8 @@ function checkProgram(name, args, ctx) {
 // Commands
 // ---------------------------------------------------------------------------------------------
 
-const ALLOWED_EXPANSION = /^\$(CLAUDE_PLUGIN_ROOT|HOME|\{CLAUDE_PLUGIN_ROOT\}|\{HOME\}|\?)$/;
-const ALLOWED_VARIABLES = /\$\{CLAUDE_PLUGIN_ROOT\}|\$\{HOME\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])|\$HOME(?![A-Za-z0-9_])|\$\?/g;
+const ALLOWED_EXPANSION = /^\$(HOME|\{HOME\}|\?)$/;
+const ALLOWED_VARIABLES = /\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|\$\?/g;
 
 /**
  * Character-level checks on the raw command, before tokenizing (B1). They close the cases where
@@ -513,7 +514,7 @@ function rawTextProblem(command) {
   if (command.includes('\\')) return 'backslashes are not allowed; quote text with \'…\' or "…" instead.';
   const text = command.replace(ALLOWED_VARIABLES, 'V');
   const dollar = /\$(\{[^}]*\}?|[A-Za-z_][A-Za-z0-9_]*|.)?/.exec(text);
-  if (dollar) return `the expansion ${dollar[0]} is not allowed, also not inside quotes (only $HOME, $CLAUDE_PLUGIN_ROOT, $?).`;
+  if (dollar) return `the expansion ${dollar[0]} is not allowed, also not inside quotes (only $HOME, \${HOME}, $?).`;
   if (/\{[^}]*(,|\.\.)/.test(text)) return 'brace expansion ({a,b}, {1..3}) is not allowed, also not inside quotes; write every word out.';
   /** @type {string | null} */
   let quote = null;
@@ -575,7 +576,7 @@ function checkCommand(command, cwd, deps) {
   if (subshell) return deny('( and ) are not allowed; chain commands with && instead.');
   if (background) return deny('background jobs (&) are not allowed.');
   const expansion = expansions.find((e) => !ALLOWED_EXPANSION.test(e));
-  if (expansion !== undefined) return deny(`the expansion ${expansion} is not allowed (only $HOME, $CLAUDE_PLUGIN_ROOT, $?).`);
+  if (expansion !== undefined) return deny(`the expansion ${expansion} is not allowed (only $HOME, \${HOME}, $?).`);
   for (const segment of segments) {
     for (const w of [...segment.words, ...segment.redirects.map((r) => r.target)]) {
       if (w === '[[') return deny('[[ … ]] is not allowed; use [ … ] or test.');

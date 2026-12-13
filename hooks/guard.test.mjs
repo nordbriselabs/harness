@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { decide, isActive, splitCommand } from './guard.mjs';
@@ -82,7 +81,7 @@ describe('allowed commands', () => {
     'gh api -X POST repos/o/r/issues/3/labels -f "labels[]=prio"',
     'gh api repos/o/r/issues/3/comments -F body=@/tmp/comment.md',
     'gh api repos/o/r/milestones -f title=M1',
-    'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
+    'node .claude/harness/bin/gh-read.mjs comments 3',
     'node --test bin/gh-read.test.mjs',
   ]) {
     it(`allows ${c}`, () => allowed(c));
@@ -349,22 +348,6 @@ describe('hook process', () => {
   });
 });
 
-describe('hooks.json', () => {
-  const config = JSON.parse(readFileSync(new URL('./hooks.json', import.meta.url), 'utf8'));
-  it('registers the guard for all guarded tools', () => {
-    const entries = config.hooks.PreToolUse;
-    assert.deepEqual(
-      entries.map((/** @type {any} */ e) => e.matcher),
-      ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__'],
-    );
-    for (const e of entries) {
-      assert.deepEqual(e.hooks, [
-        { type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs', onFailure: 'block' },
-      ]);
-    }
-  });
-});
-
 describe('fix round 1', () => {
   /** @param {string} tool @param {object} input */
   const call = (tool, input) => decide({ tool_name: tool, tool_input: input }, makeDeps());
@@ -620,7 +603,7 @@ describe('fix round 2 (canonical form only)', () => {
       "gh api repos/o/r/issues/3/labels -f 'labels[]=bug'",
       'npm test',
       'node --test',
-      'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
+      'node .claude/harness/bin/gh-read.mjs comments 3',
       './scripts/check.sh',
       ]) {
       allowed(c);
@@ -639,8 +622,8 @@ describe('fix round 3 (Bash allowlist)', () => {
       blocked(c);
     }
   });
-  it('a script under the real plugin root is allowed', () => {
-    allowed('node /x/bin/gh-read.mjs comments 3', makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
+  it('a script under .claude/harness/bin of the project is allowed', () => {
+    allowed('node /repo/.claude/harness/bin/gh-read.mjs comments 3');
   });
 
   const probes = [
@@ -664,8 +647,8 @@ describe('fix round 3 (Bash allowlist)', () => {
   const legit = [
     'git status', 'git diff', 'git add -A', 'git commit -F /tmp/msg', 'git push -u origin HEAD',
     'git fetch origin && git merge origin/main --no-edit', 'git checkout -b claude/12-foo',
-    'npm ci && npm test', 'pnpm test', 'go test ./...', 'node --test', 'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
-    `node \${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 ${SHA}`, './scripts/check.sh', 'ls -la src', 'grep -rn foo src | head -20',
+    'npm ci && npm test', 'pnpm test', 'go test ./...', 'node --test', 'node .claude/harness/bin/gh-read.mjs comments 3',
+    `node /repo/.claude/harness/bin/enqueue.mjs 3 ${SHA}`, './scripts/check.sh', 'ls -la src', 'grep -rn foo src | head -20',
     'cat package.json | jq .scripts', 'mkdir -p src/new && touch src/new/a.ts', 'rm -rf dist', 'cp src/a.ts src/b.ts',
     'echo hi > /tmp/out.txt', 'npm test 2>&1 | tail -50', 'cd server && go vet ./...',
     'gh api repos/o/r/issues -f title=t -f body=b', 'gh api repos/o/r/issues/3/comments -f body=b',
@@ -744,7 +727,7 @@ describe('fix round 4 (raw-text checks, option allowlists)', () => {
     assert.match(blocked('gh api repos/{owner}/{repo}/pulls/3/files'), /brace/);
   });
   it('B1: quoted #, the allowed variables and quoted placeholders stay allowed', () => {
-    for (const c of ['git commit -m "fix #12"', 'grep -rn "# TODO" src', 'echo $? $HOME ${HOME}', `node \${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 ${SHA}`]) {
+    for (const c of ['git commit -m "fix #12"', 'grep -rn "# TODO" src', 'echo $? $HOME ${HOME}', `node /repo/.claude/harness/bin/enqueue.mjs 3 ${SHA}`]) {
       allowed(c);
     }
   });
@@ -850,11 +833,11 @@ describe('post-cap fix (exec runs only build tools)', () => {
 });
 
 describe('enqueue.mjs argument shape', () => {
-  const E = 'node $CLAUDE_PLUGIN_ROOT/bin/enqueue.mjs';
+  const E = 'node .claude/harness/bin/enqueue.mjs';
   it('allows a positive integer and a 40-char lowercase hex SHA', () => {
     allowed(`${E} 12 ${SHA}`);
     allowed(`${E} 1 0123456789abcdef0123456789abcdef01234567`);
-    allowed(`node /x/bin/enqueue.mjs 12 ${SHA}`, makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
+    allowed(`node /repo/.claude/harness/bin/enqueue.mjs 12 ${SHA}`);
   });
   for (const [name, args] of [
     ['a non-hex SHA', `12 ${'g'.repeat(40)}`],
@@ -873,12 +856,40 @@ describe('enqueue.mjs argument shape', () => {
   }
   it('denies option tricks and path tricks that reach enqueue.mjs', () => {
     blocked(`${E} 12 ${SHA} --force`);
-    blocked(`node $CLAUDE_PLUGIN_ROOT/bin/./enqueue.mjs 12`);
-    blocked(`node /x/bin/../bin/enqueue.mjs 12`, makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
-    blocked(`node --no-warnings $CLAUDE_PLUGIN_ROOT/bin/enqueue.mjs 12`);
+    blocked(`node .claude/harness/bin/./enqueue.mjs 12`);
+    blocked(`node /repo/.claude/harness/bin/../bin/enqueue.mjs 12`);
+    blocked(`node --no-warnings .claude/harness/bin/enqueue.mjs 12`);
   });
   it('keeps direct auto_merge calls denied', () => {
     blocked('gh api -X PUT repos/o/r/pulls/3/ccr/auto_merge -f merge_method=squash');
     blocked('gh api --method PUT repos/o/r/pulls/3/ccr/auto_merge');
+  });
+});
+
+describe('vendored harness tools (.claude/harness/bin)', () => {
+  it('allows gh-read and sync without arguments, relative or absolute', () => {
+    allowed('node .claude/harness/bin/gh-read.mjs issue 1');
+    allowed('node .claude/harness/bin/sync.mjs');
+    allowed('node /repo/.claude/harness/bin/sync.mjs');
+    allowed('cd /repo && node .claude/harness/bin/sync.mjs');
+  });
+  it('denies sync with arguments and install', () => {
+    blocked('node .claude/harness/bin/sync.mjs x');
+    blocked('node .claude/harness/bin/sync.mjs --force');
+    blocked('node .claude/harness/bin/install.mjs /tmp/x');
+  });
+  it('denies harness scripts outside the project and dot-dot tricks', () => {
+    blocked('node /tmp/x/bin/gh-read.mjs issue 1');
+    blocked('node /x/bin/gh-read.mjs issue 1');
+    blocked('node /other/.claude/harness/bin/sync.mjs');
+    blocked('node .claude/harness/bin/../../../../tmp/x.mjs');
+  });
+  it('knows no $CLAUDE_PLUGIN_ROOT any more, also when the env var is set', () => {
+    const deps = makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } });
+    blocked('node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs issue 1', deps);
+    blocked('node ${CLAUDE_PLUGIN_ROOT}/bin/gh-read.mjs issue 1', deps);
+    blocked('echo "$CLAUDE_PLUGIN_ROOT"', deps);
+    blocked('node /x/bin/gh-read.mjs issue 1', deps);
+    allowed('echo $HOME ${HOME} $?');
   });
 });
