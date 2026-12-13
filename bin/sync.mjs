@@ -76,14 +76,14 @@ export async function main(argv, deps = {}) {
     if (oldSha === newSha) return { code: 0, stdout: 'up to date\n', stderr: '' };
 
     const branch = `claude/harness-sync-${newSha.slice(0, 7)}`;
+    // Any PR for this update, open, merged or closed, means it was already offered. A PR the founder
+    // closed stays closed even after he deleted its branch, until the harness moves again.
+    const prs = ghJson(`repos/${repo}/pulls?head=${repo.split('/')[0]}:${branch}&state=all`);
+    if (!Array.isArray(prs)) throw new Error('unexpected response for the sync PR lookup');
+    if (prs.length > 0) return { code: 0, stdout: 'pending\n', stderr: '' };
     const refs = ghJson(`repos/${repo}/git/matching-refs/heads/${branch}`);
     if (!Array.isArray(refs)) throw new Error('unexpected response for the sync branch lookup');
-    if (refs.some((r) => r?.ref === `refs/heads/${branch}`)) {
-      const prs = ghJson(`repos/${repo}/pulls?head=${repo.split('/')[0]}:${branch}&state=all`);
-      if (!Array.isArray(prs)) throw new Error('unexpected response for the sync PR lookup');
-      if (prs.length === 0) throw new Error('sync branch exists without a PR');
-      return { code: 0, stdout: 'pending\n', stderr: '' };
-    }
+    if (refs.some((r) => r?.ref === `refs/heads/${branch}`)) throw new Error('sync branch exists without a PR');
 
     const head = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], projectDir);
     original = head === 'HEAD' ? run('git', ['rev-parse', 'HEAD'], projectDir) : head;
@@ -101,7 +101,7 @@ export async function main(argv, deps = {}) {
       try { number = JSON.parse(out)?.number; } catch { throw new Error('invalid JSON when opening the PR'); }
       if (!Number.isInteger(number)) throw new Error('unexpected response when opening the PR');
     } catch (err) {
-      // Do not leave a branch behind without a PR: a rerun would report "pending" forever.
+      // Do not leave a branch behind without a PR: every rerun would stop on "sync branch exists without a PR".
       try { run('git', ['push', 'origin', '--delete', branch], projectDir); } catch { /* keep the original error */ }
       throw err;
     }

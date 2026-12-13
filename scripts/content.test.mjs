@@ -188,7 +188,40 @@ test('templates/project/CODEOWNERS owns only rule paths', () => {
     assert.equal(rest.length, 0, l);
     assert.notEqual(pattern, '*', 'catch-all pattern would make every bot PR wait for the founder');
   }
-  for (const p of ['CLAUDE.md', 'LEITLINIE.md', '.claude/', '.github/', 'CODEOWNERS']) {
-    assert.ok(rules.some((l) => l.startsWith(`${p} `)), `missing: ${p}`);
+  const patterns = rules.map((l) => l.trim().split(/\s+/)[0]);
+  const owned = (file) => patterns.some((p) => codeownersMatch(p, file));
+  for (const f of ['CLAUDE.md', 'sub/CLAUDE.md', 'LEITLINIE.md', 'docs/LEITLINIE.md', '.claude/x/y',
+    '.github/workflows/ci.yml', 'LICENSE', 'LICENCE.txt', 'NOTICE', 'CODEOWNERS', '.github/CODEOWNERS',
+    'app.json', 'app.config.ts', 'eas.json', 'src-tauri/tauri.conf.json', 'x/src-tauri/tauri.conf.json', '.mcp.json']) {
+    assert.ok(owned(f), `not owned: ${f}`);
   }
+  for (const f of ['src/main.ts', 'README.md', 'docs/notes.md', 'tauri.conf.json', 'src/app.ts']) {
+    assert.ok(!owned(f), `owned but no rule file: ${f}`);
+  }
+});
+
+/**
+ * The subset of CODEOWNERS (gitignore) matching the template uses: `*` within one segment, a
+ * leading `**\/` for any depth, a trailing `/` for a directory, and patterns without an inner
+ * slash match at any depth.
+ */
+function codeownersMatch(pattern, file) {
+  const dir = pattern.endsWith('/');
+  let p = dir ? pattern.slice(0, -1) : pattern;
+  let anyDepth = !p.includes('/');
+  if (p.startsWith('**/')) { p = p.slice(3); anyDepth = true; }
+  const body = p.split('/').map((seg) => seg.split('*').map((t) => t.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('/');
+  const re = new RegExp(`${anyDepth ? '(^|/)' : '^'}${body}${dir ? '/' : '$'}`);
+  return re.test(file);
+}
+
+test('codeownersMatch follows the gitignore subset', () => {
+  assert.ok(codeownersMatch('CLAUDE.md', 'a/b/CLAUDE.md'));
+  assert.ok(!codeownersMatch('CLAUDE.md', 'a/NOTCLAUDE.md'));
+  assert.ok(codeownersMatch('.claude/', 'x/.claude/y'));
+  assert.ok(!codeownersMatch('.claude/', '.claude'));
+  assert.ok(codeownersMatch('app.config.*', 'app.config.ts'));
+  assert.ok(!codeownersMatch('app.config.*', 'app.config/x'));
+  assert.ok(codeownersMatch('**/src-tauri/tauri.conf.json', 'src-tauri/tauri.conf.json'));
+  assert.ok(!codeownersMatch('src-tauri/tauri.conf.json', 'x/src-tauri/tauri.conf.json'));
 });

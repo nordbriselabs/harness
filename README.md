@@ -28,14 +28,13 @@ prüfen und mergen selbst. Du steuerst über die Leitlinie und die Milestone-Vor
 |---|---|
 | Neues Projekt | Einmal `LEITLINIE.md` schreiben, etwa eine halbe Seite. Nur du änderst sie. |
 | Ideen | Wenn du magst: ein Issue mit dem Label `idea`. |
-| Milestone-Vorschlag | Du bekommst ein Issue und einen Push. Zustimmen: 👍 oder ein Kommentar nur mit „ok“, „passt“ oder „ja“. Jeder andere Kommentar ist eine Korrektur, dann wird der Vorschlag überarbeitet. Anhalten: Label `on-hold`. **Sagst du 7 Tage nichts, startet der Milestone.** Nach einer Überarbeitung beginnen die 7 Tage neu. |
+| Milestone-Vorschlag | Du bekommst ein Issue und einen Push. Zustimmen: 👍 oder ein Kommentar nur mit „ok“, „passt“ oder „ja“. Jeder andere Kommentar ist eine Korrektur, dann wird der Vorschlag überarbeitet. Anhalten: Label `on-hold`. **Sagst du 7 Tage nichts, startet der Milestone.** Nach einer Überarbeitung beginnen die 7 Tage neu. Nimmst du `on-hold` erst nach Tag 7 weg, startet er sofort. |
 | Harness-Update | PRs „Harness-Update <sha7>“ prüfen und mergen, ebenso jeden anderen PR, der Regel-Dateien ändert. |
 | Releases | Tags `v*` und Store-Einreichungen machst du. Der Abschlussbericht enthält einen Release-Vorschlag. |
 
 Ein 👍 zählt nur, wenn du ihn nach der letzten Überarbeitung gibst, am Issue oder am Kommentar
-mit der Überarbeitung. Willst du ein Harness-Update nicht, schließ den PR und lass den Branch
-stehen. Dann wird der PR nicht neu geöffnet. Das nächste Update kommt erst, wenn sich das
-Harness erneut ändert.
+mit der Überarbeitung. Willst du ein Harness-Update nicht, schließ den PR. Den Branch darfst du
+löschen. Der PR bleibt zu, bis sich das Harness erneut ändert.
 
 ## Harte Grenzen
 
@@ -56,11 +55,15 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
 
 1. **Vorlagen kopieren** aus `templates/project/`: `CLAUDE.md` und `LEITLINIE.md` ins Projekt,
    `ci.yml` nach `.github/workflows/ci.yml`, `CODEOWNERS` nach `.github/CODEOWNERS`. Ersetze
-   `<projekt>`, schreib `LEITLINIE.md` und trag in `ci.yml` die Checks des Projekts ein.
+   `<projekt>` und schreib `LEITLINIE.md`. Tausch in `ci.yml` den Job `checks` gegen die echten
+   Checks des Projekts. Ihre Namen müssen zu den Required checks im Ruleset passen.
 2. **Harness installieren** in einer Live-Session:
    `git clone https://github.com/nordbriselabs/harness`, dann
-   `node bin/install.mjs <projekt-ordner>`. Das schreibt `.claude/settings.json` und
-   `.claude/harness/`. Daraus einen PR machen und selbst mergen.
+   `node bin/install.mjs <projekt-ordner>`. Das schreibt `.claude/settings.json`,
+   `.claude/agents/`, `.claude/skills/` und `.claude/harness/`. Daraus einen PR machen und selbst
+   mergen. Liegen dort schon Agents oder Skills, die nicht vom Harness stammen, bricht install ab,
+   statt sie zu überschreiben. Dann zuerst die alten Dateien entfernen. Bei Heimro und
+   Open ClubManager regeln das die Migrationspläne.
 3. **Bot-Rechte:** `nordbrise-agent` bekommt Write auf dem Projekt. Auf `nordbriselabs/harness`
    bekommt er nur **Triage**. **Sonst niemand mit Schreibrecht auf dem Projekt.** Der Lesefilter
    vertraut den Logins von dir und dem Bot. Das ist nur sicher, solange niemand sonst schreiben
@@ -73,11 +76,14 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
    - Merge Queue an
    - „Require review from Code Owners“ an. Das schützt die Regel-Dateien, die in `CODEOWNERS`
      stehen. Normale Bot-PRs mergen ohne dich.
-5. **Ruleset im Harness-Repo:** Auch hier muss „Require review from Code Owners“ an sein. Jede
-   Änderung am Harness landet über die Update-PRs in allen Projekten.
+   - Bypass: Rolle „Repository admin“, Modus „For pull requests only“. Du bist der einzige Code
+     Owner und kannst deine eigenen PRs nicht freigeben. So mergst du sie trotzdem.
+5. **Ruleset im Harness-Repo:** Auch hier „Require review from Code Owners“ an, mit demselben
+   Bypass. Jede Änderung am Harness landet über die Update-PRs in allen Projekten.
 6. **Cloud-Umgebung „Autopilot“** in claude.ai mit der Umgebungsvariable
    `HARNESS_AUTONOMOUS=1`. Ohne sie stoppt sich der Lauf selbst und meldet „Guard nicht aktiv“.
-   Setz dort nie `HARNESS_PROPOSAL_DAYS`. Das wirkt ohnehin nur im Sandbox-Repo.
+   Setz dort nie `HARNESS_PROPOSAL_DAYS`: außerhalb des Sandbox-Repos bricht das
+   Milestone-Werkzeug dann ab.
 7. **Routine** in dieser Umgebung: Prompt `/orchestrate`, alle 4 Stunden, Benachrichtigungen der
    Routine aus. Die Pushes zu den vier Milestone-Momenten schickt der Lauf selbst.
 
@@ -90,7 +96,10 @@ du es entfernst.
 ## Wenn etwas hängt
 
 - Die Kommentare im Issue „Autopilot“ sind das Protokoll aller Läufe.
-- Eine Sperre (`autopilot-running`) ohne laufenden Lauf gibt sich nach 3 Stunden selbst frei.
-- Meldet der Bericht beim Harness-Update dauerhaft `pending`, gibt es den Branch oder PR schon.
-  Schau ihn dir an.
+- Eine Sperre (`autopilot-running`) ohne laufenden Lauf gilt nach 3 Stunden als veraltet, der
+  nächste Lauf übernimmt.
+- „Lauf mit Fehler abgebrochen“: Ein Werkzeug ist gescheitert. Der nächste Lauf versucht es
+  erneut. Kommt die Meldung bei jedem Lauf, schau in den Lauf in claude.ai.
+- Meldet der Bericht beim Harness-Update dauerhaft `pending`, gibt es den PR dazu schon. Schau ihn
+  dir an. Ein geschlossener Update-PR bleibt zu, bis sich das Harness ändert.
 - Blockiert der Guard einen Befehl, den das Team braucht, steht das im Bericht.

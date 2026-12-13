@@ -196,6 +196,25 @@ describe('sync', () => {
     assert.equal(r.stderr, 'sync: sync branch exists without a PR\n');
   });
 
+  it('says "pending" for a closed update PR whose branch was deleted, and opens nothing', async () => {
+    const s = setup({ prs: true });
+    const r = await main([], s.deps);
+    assert.deepEqual(r, { code: 0, stdout: 'pending\n', stderr: '' });
+    assert.ok(!s.calls().some((c) => c[1] === 'repos/o/r/pulls'), 'opened a PR');
+    assert.ok(!s.calls().some((c) => String(c[1]).startsWith('repos/o/r/git/matching-refs/')), 'looked up the branch');
+    assert.throws(() => git(s.origin, 'rev-parse', '--verify', `refs/heads/claude/harness-sync-${s.harnessSha().slice(0, 7)}`));
+  });
+
+  it('opens a PR when neither an update PR nor the sync branch exists, after checking both', async () => {
+    const s = setup();
+    const r = await main([], s.deps);
+    assert.deepEqual(r, { code: 0, stdout: 'opened #7\n', stderr: '' });
+    const ends = s.calls().map((c) => String(c[1]));
+    const iPr = ends.findIndex((e) => e.startsWith('repos/o/r/pulls?'));
+    const iRef = ends.findIndex((e) => e.startsWith('repos/o/r/git/matching-refs/'));
+    assert.ok(iPr >= 0 && iRef > iPr, 'PR lookup must come before the branch lookup');
+  });
+
   it('says "pending" when the sync branch already exists on GitHub, and changes nothing', async () => {
     const s = setup({ pending: true, prs: true });
     const r = await main([], s.deps);
