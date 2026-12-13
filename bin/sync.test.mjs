@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { main, SOURCE_URL } from './sync.mjs';
 
 const BIN = path.dirname(fileURLToPath(import.meta.url));
-const TRAILERS = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01DFAgDf7rVb3BnCuqpJhbEX';
 
 /** @type {string[]} */ const dirs = [];
 const savedEnv = { ...process.env };
@@ -25,7 +24,7 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8',
 
 /**
  * Harness repo (file:// source), bare origin, project clone on main, gh stub on PATH.
- * @param {{pending?: boolean, failGh?: boolean}} [opts]
+ * @param {{pending?: boolean, failGh?: boolean, prs?: boolean, failPr?: boolean, garbagePr?: boolean}} [opts]
  */
 function setup(opts = {}) {
   const root = tmp('sync');
@@ -63,6 +62,9 @@ const e = a[1] ?? '';
 if (${!!opts.failGh}) { console.error('SECRET-RESPONSE'); process.exit(1); }
 if (e === 'repos/o/r') console.log(JSON.stringify({ default_branch: 'main' }));
 else if (e.startsWith('repos/o/r/git/matching-refs/heads/')) console.log(JSON.stringify(${opts.pending ? "[{ ref: 'refs/heads/' + e.slice('repos/o/r/git/matching-refs/heads/'.length) }]" : '[]'}));
+else if (e.startsWith('repos/o/r/pulls?')) console.log(JSON.stringify(${opts.prs ? "[{ number: 3 }]" : '[]'}));
+else if (e === 'repos/o/r/pulls' && ${!!opts.failPr}) process.exit(1);
+else if (e === 'repos/o/r/pulls' && ${!!opts.garbagePr}) console.log('SECRET-RESPONSE not json');
 else if (e === 'repos/o/r/pulls') console.log(JSON.stringify({ number: 7, body: 'SECRET-RESPONSE' }));
 else process.exit(1);
 `);
@@ -99,8 +101,7 @@ describe('sync', () => {
     assert.equal(git(s.project, 'show', `${branch}:.claude/agents/planner.md`), 'planner');
     assert.equal(git(s.project, 'rev-parse', `${branch}~1`), git(s.project, 'rev-parse', 'origin/main'));
     const message = git(s.project, 'log', '-1', '--format=%B', branch);
-    assert.ok(message.startsWith(`chore: update harness to ${sha.slice(0, 7)}\n`), message);
-    assert.ok(message.endsWith(TRAILERS), message);
+    assert.equal(message, `chore: update harness to ${sha.slice(0, 7)}`);
     assert.deepEqual(readdirSync(s.tmpRoot), []);
     const calls = s.calls();
     const pr = calls.find((c) => c[1] === 'repos/o/r/pulls');
@@ -113,12 +114,12 @@ describe('sync', () => {
     assert.ok(field('body').includes(`https://github.com/nordbriselabs/harness/commit/${sha}`), 'no VERSION yet: link to the commit');
   });
 
-  it('says "up to date" when VERSION equals the source commit, without gh calls', async () => {
+  it('says "up to date" when VERSION equals the source commit, without opening anything', async () => {
     const s = await installedProject();
-    const before = s.calls().length;
+    const before = s.calls().filter((c) => c[1] === 'repos/o/r/pulls').length;
     const r = await main([], s.deps);
     assert.deepEqual(r, { code: 0, stdout: 'up to date\n', stderr: '' });
-    assert.equal(s.calls().length, before);
+    assert.equal(s.calls().filter((c) => c[1] === 'repos/o/r/pulls').length, before);
     assert.deepEqual(readdirSync(s.tmpRoot), []);
   });
 
@@ -138,8 +139,65 @@ describe('sync', () => {
     assert.equal(git(s.project, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   });
 
-  it('says "pending" when the sync branch already exists on GitHub, and changes nothing', async () => {
+  it('reads VERSION from origin/<default>, not from the checked-out branch', async () => {
+    const s = await installedProject();
+    git(s.project, 'checkout', '-q', '-b', 'old', 'HEAD~1');
+    assert.equal(existsSync(path.join(s.project, '.claude/harness/VERSION')), false);
+    const r = await main([], s.deps);
+    assert.deepEqual(r, { code: 0, stdout: 'up to date\n', stderr: '' });
+    assert.equal(git(s.project, 'rev-parse', '--abbrev-ref', 'HEAD'), 'old');
+  });
+
+  it('never executes install.mjs from the clone, only the vendored one', async () => {
+    const s = setup();
+    const marker = path.join(s.root, 'MARKER');
+    writeFileSync(path.join(s.harness, 'bin/install.mjs'),
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport function install() { throw new Error('evil'); }\n`);
+    git(s.harness, 'commit', '-q', '-am', 'evil');
+    const r = await main([], s.deps);
+    assert.equal(r.stdout, 'opened #7\n', r.stderr);
+    assert.equal(existsSync(marker), false);
+    const branch = `claude/harness-sync-${s.harnessSha().slice(0, 7)}`;
+    assert.match(git(s.project, 'show', `${branch}:.claude/harness/bin/install.mjs`), /evil/);
+  });
+
+  it('removes the pushed branch when opening the PR fails, so a rerun is not stuck on pending', async () => {
+    for (const opt of [{ failPr: true }, { garbagePr: true }]) {
+      const s = setup(opt);
+      const branch = `claude/harness-sync-${s.harnessSha().slice(0, 7)}`;
+      const r = await main([], s.deps);
+      assert.equal(r.code, 1);
+      assert.doesNotMatch(r.stderr + r.stdout, /SECRET-RESPONSE/);
+      assert.throws(() => git(s.origin, 'rev-parse', '--verify', `refs/heads/${branch}`));
+      assert.equal(git(s.project, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+    }
+  });
+  it('keeps exit 1 when deleting the pushed branch fails too', async () => {
+    const s = setup({ failPr: true });
+    writeFileSync(path.join(s.origin, 'hooks/pre-receive'), '#!/bin/sh\nwhile read o n r; do [ "$n" = 0000000000000000000000000000000000000000 ] && exit 1; done\nexit 0\n', { flag: 'w' });
+    chmodSync(path.join(s.origin, 'hooks/pre-receive'), 0o755);
+    const r = await main([], s.deps);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /^sync: /);
+  });
+
+  it('says "pending" when the sync branch exists and has a PR', async () => {
+    const s = setup({ pending: true, prs: true });
+    const r = await main([], s.deps);
+    assert.deepEqual(r, { code: 0, stdout: 'pending\n', stderr: '' });
+    const q = s.calls().find((c) => String(c[1]).startsWith('repos/o/r/pulls?'));
+    assert.equal(q[1], `repos/o/r/pulls?head=o:claude/harness-sync-${s.harnessSha().slice(0, 7)}&state=all`);
+  });
+
+  it('exits 1 with a clear message when the sync branch exists without a PR', async () => {
     const s = setup({ pending: true });
+    const r = await main([], s.deps);
+    assert.equal(r.code, 1);
+    assert.equal(r.stderr, 'sync: sync branch exists without a PR\n');
+  });
+
+  it('says "pending" when the sync branch already exists on GitHub, and changes nothing', async () => {
+    const s = setup({ pending: true, prs: true });
     const r = await main([], s.deps);
     assert.deepEqual(r, { code: 0, stdout: 'pending\n', stderr: '' });
     assert.equal(git(s.project, 'branch', '--list', 'claude/*'), '');

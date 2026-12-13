@@ -447,15 +447,16 @@ function checkNode(args, ctx) {
   const abs = path.resolve(ctx.cwd, expandWord(script, ctx.deps));
   const binDir = harnessBinDir(ctx.deps);
   const rest = args.slice(i + 1);
-  if (abs === path.join(binDir, 'enqueue.mjs')) {
+  const tool = path.dirname(abs) === binDir ? path.basename(abs).toLowerCase() : '';
+  if (tool === 'enqueue.mjs') {
     return rest.length === 2 && /^[1-9]\d*$/.test(rest[0]) && /^[0-9a-f]{40}$/.test(rest[1])
       ? ALLOW
       : deny('enqueue.mjs takes exactly two arguments: a PR number without leading zero and the 40-char lowercase hex SHA.');
   }
-  if (abs === path.join(binDir, 'sync.mjs')) {
+  if (tool === 'sync.mjs') {
     return rest.length === 0 ? ALLOW : deny('sync.mjs takes no arguments.');
   }
-  if (abs === path.join(binDir, 'install.mjs')) return deny('install.mjs is for the founder; agents update the harness with sync.mjs.');
+  if (tool === 'install.mjs') return deny('install.mjs is for the founder; agents update the harness with sync.mjs.');
   if (inside(binDir, abs) !== null && !/(^|\/)\.\.(\/|$)/.test(script)) return ALLOW;
   const problem = projectFileProblem(script, ctx);
   return problem ? deny(`node: ${problem}`) : ALLOW;

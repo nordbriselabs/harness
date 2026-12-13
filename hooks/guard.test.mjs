@@ -892,4 +892,14 @@ describe('vendored harness tools (.claude/harness/bin)', () => {
     blocked('node /x/bin/gh-read.mjs issue 1', deps);
     allowed('echo $HOME ${HOME} $?');
   });
+  it('treats the script name case-insensitively for enqueue, sync and install', () => {
+    blocked('node .claude/harness/bin/Install.mjs /tmp/x');
+    blocked('node .claude/harness/bin/INSTALL.MJS');
+    blocked('node .claude/harness/bin/SYNC.mjs x');
+    blocked('node .claude/harness/bin/Sync.mjs --force');
+    blocked('node .claude/harness/bin/Enqueue.mjs');
+    blocked('node .claude/harness/bin/ENQUEUE.mjs 12');
+    allowed('node .claude/harness/bin/Sync.mjs');
+    allowed(`node .claude/harness/bin/Enqueue.mjs 12 ${SHA}`);
+  });
 });

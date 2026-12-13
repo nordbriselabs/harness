@@ -4,16 +4,16 @@
 // installs it on a branch and opens a PR that the founder reviews and merges. Run from the project
 // root: `node .claude/harness/bin/sync.mjs` (no arguments).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { ghJson, originRepo } from './gh-read.mjs';
+import { install } from './install.mjs';
 
 /** The only source. Tests override it through `deps`; there is no env or CLI override. */
 export const SOURCE_URL = 'https://github.com/nordbriselabs/harness';
 const WEB_URL = 'https://github.com/nordbriselabs/harness';
-const TRAILERS = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01DFAgDf7rVb3BnCuqpJhbEX';
 const SHA = /^[0-9a-f]{40}$/;
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
@@ -66,37 +66,47 @@ export async function main(argv, deps = {}) {
     run('git', ['clone', '--depth', '1', deps.sourceUrl ?? SOURCE_URL, source]);
     const newSha = run('git', ['rev-parse', 'HEAD'], source);
     if (!SHA.test(newSha)) throw new Error('unexpected commit id from the harness repo');
-    const versionFile = path.join(projectDir, '.claude/harness/VERSION');
-    const oldSha = existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : '';
+    const repoInfo = ghJson(`repos/${repo}`);
+    const base = repoInfo?.default_branch;
+    if (typeof base !== 'string' || !BRANCH_NAME.test(base)) throw new Error('unexpected default branch');
+    run('git', ['fetch', 'origin', base], projectDir);
+    // The installed version is what the default branch has, not what the checked-out branch happens to hold.
+    let oldSha = '';
+    try { oldSha = run('git', ['show', `origin/${base}:.claude/harness/VERSION`], projectDir); } catch { /* no VERSION yet */ }
     if (oldSha === newSha) return { code: 0, stdout: 'up to date\n', stderr: '' };
 
     const branch = `claude/harness-sync-${newSha.slice(0, 7)}`;
     const refs = ghJson(`repos/${repo}/git/matching-refs/heads/${branch}`);
     if (!Array.isArray(refs)) throw new Error('unexpected response for the sync branch lookup');
-    if (refs.some((r) => r?.ref === `refs/heads/${branch}`)) return { code: 0, stdout: 'pending\n', stderr: '' };
-
-    const repoInfo = ghJson(`repos/${repo}`);
-    const base = repoInfo?.default_branch;
-    if (typeof base !== 'string' || !BRANCH_NAME.test(base)) throw new Error('unexpected default branch');
+    if (refs.some((r) => r?.ref === `refs/heads/${branch}`)) {
+      const prs = ghJson(`repos/${repo}/pulls?head=${repo.split('/')[0]}:${branch}&state=all`);
+      if (!Array.isArray(prs)) throw new Error('unexpected response for the sync PR lookup');
+      if (prs.length === 0) throw new Error('sync branch exists without a PR');
+      return { code: 0, stdout: 'pending\n', stderr: '' };
+    }
 
     const head = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], projectDir);
     original = head === 'HEAD' ? run('git', ['rev-parse', 'HEAD'], projectDir) : head;
-    run('git', ['fetch', 'origin', base], projectDir);
     created = branch;
     run('git', ['checkout', '--no-track', '-b', branch, `origin/${base}`], projectDir);
-    const { install } = await import(pathToFileURL(path.join(source, 'bin/install.mjs')).href);
     install({ harnessDir: source, projectDir, version: newSha });
     run('git', ['add', '-A', '--', '.claude'], projectDir);
-    const messageFile = path.join(scratch, 'commit-message');
-    writeFileSync(messageFile, `chore: update harness to ${newSha.slice(0, 7)}\n\n${TRAILERS}\n`);
-    run('git', ['commit', '-q', '-F', messageFile], projectDir);
+    run('git', ['commit', '-q', '-m', `chore: update harness to ${newSha.slice(0, 7)}`], projectDir);
     run('git', ['push', '-u', 'origin', branch], projectDir);
-    const pr = JSON.parse(run('gh', ['api', `repos/${repo}/pulls`,
-      '-f', `title=Harness-Update ${newSha.slice(0, 7)}`, '-f', `head=${branch}`, '-f', `base=${base}`,
-      '-f', `body=${prBody(repo, branch, oldSha, newSha)}`]));
-    if (!Number.isInteger(pr?.number)) throw new Error('unexpected response when opening the PR');
+    let number;
+    try {
+      const out = run('gh', ['api', `repos/${repo}/pulls`,
+        '-f', `title=Harness-Update ${newSha.slice(0, 7)}`, '-f', `head=${branch}`, '-f', `base=${base}`,
+        '-f', `body=${prBody(repo, branch, oldSha, newSha)}`]);
+      try { number = JSON.parse(out)?.number; } catch { throw new Error('invalid JSON when opening the PR'); }
+      if (!Number.isInteger(number)) throw new Error('unexpected response when opening the PR');
+    } catch (err) {
+      // Do not leave a branch behind without a PR: a rerun would report "pending" forever.
+      try { run('git', ['push', 'origin', '--delete', branch], projectDir); } catch { /* keep the original error */ }
+      throw err;
+    }
     created = null;
-    return { code: 0, stdout: `opened #${pr.number}\n`, stderr: '' };
+    return { code: 0, stdout: `opened #${number}\n`, stderr: '' };
   } catch (err) {
     return { code: 1, stdout: '', stderr: `sync: ${err instanceof Error ? err.message : String(err)}\n` };
   } finally {
