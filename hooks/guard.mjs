@@ -307,17 +307,21 @@ const PACKAGE_DENIED = [
 /**
  * The tool that `npx <x>`, `<pm> run|exec <x>` or `yarn|pnpm <x>` starts: a bare package name (C3).
  * Paths are denied; `tool@version` and `typescript` (its bin is tsc) map to the tool, which then
- * gets its own option checks. Other names (package.json scripts, packages) run: accepted limit.
- * @param {string} label @param {string} target @param {string[]} args @param {Ctx} ctx @returns {Verdict}
+ * gets its own option checks. With `toolsOnly` (npx and exec, which also run any program on PATH)
+ * every other name is denied; for `run` other names are package.json scripts: accepted limit.
+ * @param {string} label @param {string} target @param {string[]} args @param {Ctx} ctx @param {boolean} toolsOnly @returns {Verdict}
  */
-function checkToolTarget(label, target, args, ctx) {
+function checkToolTarget(label, target, args, ctx, toolsOnly) {
   if (/^[./~]/.test(target) || target.includes('..') || (target.includes('/') && !/^@[\w.-]+\/[\w.-]+(@[^/]*)?$/.test(target))) {
     return deny(`${label} runs only package or script names, not paths ("${target}").`);
   }
   const tool = target.replace(/(?<=.)@[^@/]*$/, '');
   const checked = tool === 'typescript' ? 'tsc' : tool;
-  return Object.hasOwn(BUILD_TOOLS, checked) ? BUILD_TOOLS[checked](args.filter((a) => a !== '--'), ctx) : ALLOW;
+  if (Object.hasOwn(BUILD_TOOLS, checked)) return BUILD_TOOLS[checked](args.filter((a) => a !== '--'), ctx);
+  return toolsOnly ? deny(`${label} runs only ${Object.keys(BUILD_TOOLS).join(', ')}; use run <script> for project scripts.`) : ALLOW;
 }
+
+const NPX_DENIED = /^(-p|--package|-c|--call)(=|$)/;
 
 /** @param {string} name @param {string[]} args @param {Ctx} ctx @returns {Verdict} */
 function checkPackageManager(name, args, ctx) {
@@ -329,11 +333,15 @@ function checkPackageManager(name, args, ctx) {
   if (verb === 'dlx') return deny(`${name} dlx downloads and runs packages; it is not allowed.`);
   if (verb === 'run' || verb === 'exec') {
     if (args[1] === undefined || args[1].startsWith('-')) return deny(`${name} ${verb} needs a script or tool name first.`);
-    return checkToolTarget(`${name} ${verb}`, args[1], args.slice(2), ctx);
+    if (verb === 'exec') {
+      const end = args.indexOf('--');
+      if ((end < 0 ? args : args.slice(0, end)).some((a) => NPX_DENIED.test(a))) return deny(`${name} exec -p/--package/-c/--call is not allowed.`);
+    }
+    return checkToolTarget(`${name} ${verb}`, args[1], args.slice(2), ctx, verb === 'exec');
   }
   if (PACKAGE_VERBS.has(verb)) return ALLOW;
   // `yarn tsc`, `pnpm eslint`: a bare tool name runs that tool's binary.
-  if (name !== 'npm' && Object.hasOwn(BUILD_TOOLS, verb)) return checkToolTarget(name, verb, args.slice(1), ctx);
+  if (name !== 'npm' && Object.hasOwn(BUILD_TOOLS, verb)) return checkToolTarget(name, verb, args.slice(1), ctx, true);
   return deny(`${name} ${verb} is not allowed (ci, install, test, run <name>, exec <tool>, audit, ls, outdated).`);
 }
 
@@ -471,9 +479,9 @@ function checkProgram(name, args, ctx) {
   if (name === 'python3' || name === 'python') return checkPython(args, ctx);
   if (name === 'npm' || name === 'pnpm' || name === 'yarn') return checkPackageManager(name, args, ctx);
   if (name === 'npx') {
-    if (args.some((a) => /^(-p|--package|-c|--call)(=|$)/.test(a))) return deny('npx -p/--package/-c/--call is not allowed.');
+    if (args.some((a) => NPX_DENIED.test(a))) return deny('npx -p/--package/-c/--call is not allowed.');
     if ((args[0] ?? '-').startsWith('-')) return deny('npx: put the package name first, without npx options.');
-    return checkToolTarget('npx', args[0], args.slice(1), ctx);
+    return checkToolTarget('npx', args[0], args.slice(1), ctx, true);
   }
   if (name === 'go') return checkGo(args);
   if (Object.hasOwn(BUILD_TOOLS, name)) return BUILD_TOOLS[name](args, ctx);

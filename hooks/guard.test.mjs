@@ -823,7 +823,7 @@ describe('fix round 5 (globs, go, package-manager tools)', () => {
       'pnpm prettier --write .', 'pnpm dlx cowsay', 'yarn dlx x', 'npx /tmp/evil', 'npx ../x', 'pnpm exec ./node_modules/.bin/tsc', 'npm exec node_modules/x', 'yarn publish', 'pnpm add x']) {
       blocked(c);
     }
-    for (const c of ['yarn run lint', 'pnpm run build', 'npm run tsc -- --noEmit', 'yarn tsc --noEmit', 'npx @scope/tool x', 'npm exec prettier -- --check .']) allowed(c);
+    for (const c of ['yarn run lint', 'pnpm run build', 'npm run tsc -- --noEmit', 'yarn tsc --noEmit', 'npm exec prettier -- --check .']) allowed(c);
   });
   it('C4: more option gaps', () => {
     for (const c of ['pnpm install --modules-dir=x', 'pnpm install --virtual-store-dir x', 'pnpm install --store-dir x', 'npm ci --logs-dir x', 'eslint --cache-location=x src',
@@ -832,4 +832,18 @@ describe('fix round 5 (globs, go, package-manager tools)', () => {
     }
     for (const c of ['tree -L 2 src', 'sort -u x', 'eslint --cache src']) allowed(c);
   });
+});
+
+describe('post-cap fix (exec runs only build tools)', () => {
+  const probes = [
+    'pnpm exec rm -rf .git', 'pnpm exec sh -c "rm -rf .git"', 'pnpm exec git push --force', 'pnpm exec curl x', 'pnpm exec node -e 1',
+    'pnpm exec go build -o x', 'pnpm exec rm -- -rf .git', 'yarn exec git push', 'yarn exec node -e 1', 'npm exec lint --call "rm -rf .git"',
+    'npm exec lint -c x',
+    // same hole through npx (npm exec under another name): only build tools
+    'npx rm -rf .git', 'npx git push --force', 'npx @scope/tool x',
+  ];
+  for (const c of probes) it(`denies ${JSON.stringify(c)}`, () => blocked(c));
+  for (const c of ['pnpm exec tsc --noEmit', 'npm exec tsc -- --noEmit', 'npx tsc --noEmit', 'npx eslint src']) {
+    it(`allows ${JSON.stringify(c)}`, () => allowed(c));
+  }
 });
