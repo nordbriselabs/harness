@@ -68,10 +68,8 @@ describe('allowed commands', () => {
     'npm test',
     'git status && git diff origin/main...HEAD',
     'git commit -m "merge main into branch"',
-    'GIT_EDITOR=true git rebase --continue',
     'git log --oneline | head -5',
     'grep -rn "gh api" src',
-    'git diff --name-only | xargs wc -l',
     'gh pr create --title t --body-file /tmp/body.md',
     'gh pr diff 3',
     'gh pr checks 3',
@@ -83,10 +81,8 @@ describe('allowed commands', () => {
     'gh api -X POST repos/o/r/issues/3/labels -f "labels[]=prio"',
     'gh api repos/o/r/issues/3/comments -F body=@/tmp/comment.md',
     'gh api repos/o/r/milestones -f title=M1',
-    'node /x/bin/gh-read.mjs comments 3',
+    'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
     'node --test bin/gh-read.test.mjs',
-    'curl -fsSL https://registry.npmjs.org/x',
-    'ls -la && echo $(date)',
   ]) {
     it(`allows ${c}`, () => allowed(c));
   }
@@ -395,10 +391,8 @@ describe('fix round 1', () => {
       blocked(c);
     }
     allowed('node scripts/check-size.mjs');
-    allowed('cat data.json | node scripts/x.mjs');
+    blocked('cat data.json | node scripts/x.mjs'); // A3: only filters after |
     allowed('python3 tools/x.py');
-    allowed('base64 -d in.txt');
-    allowed('bash -c "npm test"');
   });
 
   it('R4: blocks shell writes to rule paths and .git/', () => {
@@ -413,7 +407,7 @@ describe('fix round 1', () => {
     }
     for (const c of [
       'echo x > out.txt', 'npm test 2>&1 >/dev/null', 'cp CLAUDE.md /tmp/x.md', 'rm -rf dist', 'sed s/a/b/ CLAUDE.md',
-      'git checkout claude/x', 'git restore src/a.ts', 'rm -f build/*.o', 'tee /tmp/log.txt',
+      'git restore src/a.ts',
     ]) {
       allowed(c);
     }
@@ -486,8 +480,7 @@ describe('fix round 1', () => {
       blocked(c);
     }
     for (const c of [
-      'git -c core.editor=true rebase --continue', 'git -c user.name=bot -c user.email=b@x commit -m x', 'git config user.email a@b',
-      'git config --get remote.origin.url', 'git config --list', 'git clone https://github.com/o/r', 'git grep -n foo',
+      'git -c user.name=bot -c user.email=b@x commit -m x',
     ]) {
       allowed(c);
     }
@@ -600,9 +593,7 @@ describe('fix round 2 (canonical form only)', () => {
       'git checkout --pathsp=l.txt',
     ]);
     for (const c of [
-      'tar -xzf a.tgz -C /tmp/x', 'tar -czf /tmp/a.tgz src', 'unzip -l a.zip', 'unzip a.zip -d /tmp/x', 'git apply --check x.diff',
-      'git apply --stat x.diff', 'patch --dry-run -p1 -i x.diff', 'cp src/a.ts src/b.ts', 'dd if=/dev/zero of=/tmp/x bs=1 count=1',
-      'install -m 755 build/x /tmp/bin/x',
+      'cp src/a.ts src/b.ts',
     ]) {
       allowed(c);
     }
@@ -624,12 +615,70 @@ describe('fix round 2 (canonical form only)', () => {
       "gh api repos/o/r/issues/3/labels -f 'labels[]=bug'",
       'npm test',
       'node --test',
-      'node /x/bin/gh-read.mjs comments 3',
+      'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
       './scripts/check.sh',
-      'GIT_EDITOR=true git rebase --continue',
-    ]) {
+      ]) {
       allowed(c);
     }
     allowed('git push -u origin HEAD', makeDeps({ currentBranch: () => 'claude/x' }));
+  });
+});
+
+describe('fix round 3 (Bash allowlist)', () => {
+  it('commands that earlier rounds allowed are denied now (A2/A3)', () => {
+    for (const c of ['GIT_EDITOR=true git rebase --continue', 'git -c core.editor=true rebase --continue', 'git diff --name-only | xargs wc -l',
+      'curl -fsSL https://registry.npmjs.org/x', 'ls -la && echo $(date)', 'git checkout claude/x', 'tar -xzf a.tgz -C /tmp/x', 'node /x/bin/gh-read.mjs comments 3',
+      'base64 -d in.txt', 'bash -c "npm test"', 'rm -f build/*.o', 'tee /tmp/log.txt', 'git config user.email a@b', 'git config --list',
+      'git clone https://github.com/o/r', 'git grep -n foo', 'tar -czf /tmp/a.tgz src', 'unzip -l a.zip', 'git apply --check x.diff',
+      'patch --dry-run -p1 -i x.diff', 'dd if=/dev/zero of=/tmp/x bs=1 count=1', 'install -m 755 build/x /tmp/bin/x']) {
+      blocked(c);
+    }
+  });
+  it('a script under the real plugin root is allowed', () => {
+    allowed('node /x/bin/gh-read.mjs comments 3', makeDeps({ env: { ...ACTIVE, CLAUDE_PLUGIN_ROOT: '/x' } }));
+  });
+
+  const probes = [
+    'x=GIT_CONFIG_COUNT; export $x=1; set -a; printf -v GIT_CONFIG_KEY_0 diff.external; git diff',
+    'env -i GIT_DIR=/x ./s.sh', 'nice -n1 env GIT_DIR=/x npm test', 'sudo -E GIT_DIR=/x npm test',
+    "printf 'x' | nice -n1 bash", 'cat x | rbash', 'cat x | xargs -0 bash -c', 'cat x | time -p bash',
+    'cat x | python3 /dev/./stdin', 'node /dev//fd/0', 'l\\et x=1',
+    'echo x > ~+/CLAUDE.md', 'rm -rf ~+/.github', 'rm -r CLAUDE.md', 'rm -f CLAUDE.md', 'rm -r /repo',
+    'cp -r /tmp/evil/CLAUDE.md apps/', 'rsync -r /tmp/evil/CLAUDE.md apps/',
+    'cp -t. /tmp/evil/CLAUDE.md', 'cp -rt . /tmp/evil/.github', 'cp -r --target-dir=. /tmp/evil/.github', 'mv --t=. /tmp/evil/CLAUDE.md',
+    'git apply --stat --apply x.diff', 'tar --ext -f a.tar', 'tar -C src -C .. -xf a.tar', 'unzip -: a.zip -d /tmp/x',
+    'cat /tmp/x [[ > CLAUDE.md', 'echo [[ >> .github/workflows/ci.yml',
+    'HOME=/tmp/h git push -u origin HEAD', "bash -c 'g$1it push origin main' _ ''", "python3 -c 'import os'",
+    'git --git-dir=/tmp/evil/.git push -u origin HEAD', 'cd apps && echo x > ../CLAUDE.md', 'cd src; rm -rf ../.github',
+    'git config --file=CLAUDE.md user.name x', 'git diff --output=CLAUDE.md', 'git archive -o CLAUDE.md HEAD', 'git checkout HEAD~1 .',
+    'git rm -r .', 'find . -name CLAUDE.md -delete', 'rm -rf ~',
+    'cat x | sed e', "cat x | awk '{system($0)}'", "[[ 1 -eq 'a[$(touch X)]' ]]", 'declare -i x=1',
+  ];
+  for (const c of probes) it(`denies ${JSON.stringify(c)}`, () => blocked(c));
+
+  const legit = [
+    'git status', 'git diff', 'git add -A', 'git commit -F /tmp/msg', 'git push -u origin HEAD',
+    'git fetch origin && git merge origin/main --no-edit', 'git checkout -b claude/12-foo',
+    'npm ci && npm test', 'pnpm test', 'go test ./...', 'node --test', 'node $CLAUDE_PLUGIN_ROOT/bin/gh-read.mjs comments 3',
+    'node ${CLAUDE_PLUGIN_ROOT}/bin/enqueue.mjs 3 abc123', './scripts/check.sh', 'ls -la src', 'grep -rn foo src | head -20',
+    'cat package.json | jq .scripts', 'mkdir -p src/new && touch src/new/a.ts', 'rm -rf dist', 'cp src/a.ts src/b.ts',
+    'echo hi > /tmp/out.txt', 'npm test 2>&1 | tail -50', 'cd server && go vet ./...',
+    'gh api repos/o/r/issues -f title=t -f body=b', 'gh api repos/o/r/issues/3/comments -f body=b',
+  ];
+  for (const c of legit) it(`allows ${JSON.stringify(c)}`, () => allowed(c, makeDeps({ currentBranch: () => 'claude/x' })));
+
+  it('denies programs that are not on the allowlist with that reason', () => {
+    assert.match(blocked('curl https://example.com'), /not on the harness command allowlist/);
+    assert.match(blocked('awk 1 x'), /not on the harness command allowlist/);
+  });
+  it('more syntax denials', () => {
+    for (const c of ['echo $X', 'echo ${HOME:-x}', 'ls &', '(ls)', 'echo ~root', 'ls < x', 'ls &> /tmp/x', 'ls 1>&2', 'for x in a; do ls; done', 'f() { ls; }', 'cd -', 'rm -rf dist/*', 'rm .{github,x}']) {
+      blocked(c);
+    }
+  });
+  it('more allowed forms', () => {
+    for (const c of ['echo $? $HOME', 'ls > /dev/null 2>/dev/null', 'sed -n 1,5p a.txt', "sed 's/a/b/g' a.txt", 'git log --oneline | head -5', 'cd ~ && ls', 'python3 -m pytest', 'npm run lint', 'npx prettier --check src', 'git stash push -m wip', 'git branch -d claude/old', 'git switch main', 'git restore src/a.ts', 'chmod +x scripts/x.sh']) {
+      allowed(c);
+    }
   });
 });
