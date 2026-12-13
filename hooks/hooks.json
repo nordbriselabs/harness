@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Monitor)$",
+        "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
+      },
+      {
+        "matcher": "^(Edit|Write|NotebookEdit|MultiEdit)$",
+        "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
+      },
+      {
+        "matcher": "^(WebFetch|WebSearch)$",
+        "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
+      },
+      {
+        "matcher": "^mcp__.*[Gg]it[Hh]ub.*__",
+        "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
+      }
+    ]
+  }
+}
