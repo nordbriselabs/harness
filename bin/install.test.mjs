@@ -84,17 +84,34 @@ describe('install', () => {
     assert.deepEqual(s.hooks.Stop, [{ hooks: [] }]);
     assert.deepEqual(s.hooks.PreToolUse, [foreign, ...hookConfig().hooks.PreToolUse]);
   });
-  it('generates the four matchers with onFailure block and the fixed command', () => {
+  it('generates the four matchers with the fail-closed loader as the fixed command', () => {
     const entries = hookConfig().hooks.PreToolUse;
     assert.deepEqual(entries.map((e) => e.matcher),
       ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__']);
     for (const e of entries) {
-      assert.deepEqual(e.hooks, [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard.mjs"', onFailure: 'block' }]);
+      assert.deepEqual(e.hooks, [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard-entry.mjs"' }]);
     }
+  });
+  it('copies hooks/guard-entry.mjs', () => {
+    const projectDir = tmp('project');
+    install({ harnessDir: makeHarness({ 'hooks/guard-entry.mjs': 'entry\n' }), projectDir, version: V1 });
+    assert.equal(read(projectDir, '.claude/harness/hooks/guard-entry.mjs'), 'entry\n');
+  });
+  it('replaces a block with the old guard.mjs target and onFailure by the guard-entry.mjs block', () => {
+    const projectDir = tmp('project');
+    const cmd = 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard.mjs"';
+    const old = ['^(Bash|Monitor)$', '^(WebFetch|WebSearch)$'].map((matcher) => ({ matcher, hooks: [{ type: 'command', command: cmd, onFailure: 'block' }] }));
+    const mixed = { matcher: '^Bash$', hooks: [{ type: 'command', command: cmd }, { type: 'command', command: 'node other.mjs' }] };
+    put(projectDir, { '.claude/settings.json': JSON.stringify({ hooks: { PreToolUse: [...old, mixed] } }) });
+    install({ harnessDir: makeHarness(), projectDir, version: V1 });
+    const s = JSON.parse(read(projectDir, '.claude/settings.json'));
+    assert.deepEqual(s.hooks.PreToolUse, [{ matcher: '^Bash$', hooks: [{ type: 'command', command: 'node other.mjs' }] }, ...hookConfig().hooks.PreToolUse]);
+    assert.ok(!JSON.stringify(s).includes('onFailure'));
+    assert.ok(!JSON.stringify(s).includes('hooks/guard.mjs'));
   });
   it('replaces an old harness block instead of duplicating it', () => {
     const projectDir = tmp('project');
-    const old = { matcher: '^Bash$', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard.mjs" --old' }] };
+    const old = { matcher: '^Bash$', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard-entry.mjs" --old' }] };
     const foreign = { matcher: '^Bash$', hooks: [{ type: 'command', command: 'node other.mjs' }] };
     put(projectDir, { '.claude/settings.json': JSON.stringify({ hooks: { PreToolUse: [old, foreign] } }) });
     install({ harnessDir: makeHarness(), projectDir, version: V1 });

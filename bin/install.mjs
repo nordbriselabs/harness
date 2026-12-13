@@ -8,9 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HARNESS_DIR = '.claude/harness';
-/** A settings.json hook belongs to the harness if its command contains this. */
-const GUARD_MARKER = '.claude/harness/hooks/guard.mjs';
-const GUARD_COMMAND = 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard.mjs"';
+/** A settings.json hook belongs to the harness if its command names the guard: the loader or, in older installs, guard.mjs. */
+const GUARD_MARKER = /\.claude\/harness\/hooks\/guard(-entry)?\.mjs/;
+/** guard-entry.mjs loads guard.mjs and blocks with exit 2 if the guard cannot run (fail closed). */
+const GUARD_COMMAND = 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard-entry.mjs"';
 const MATCHERS = [
   '^(Bash|Monitor)$',
   '^(Edit|Write|NotebookEdit|MultiEdit)$',
@@ -24,7 +25,7 @@ export function hookConfig() {
     hooks: {
       PreToolUse: MATCHERS.map((matcher) => ({
         matcher,
-        hooks: [{ type: 'command', command: GUARD_COMMAND, onFailure: 'block' }],
+        hooks: [{ type: 'command', command: GUARD_COMMAND }],
       })),
     },
   };
@@ -120,7 +121,7 @@ function mergedSettings(projectDir) {
   const hooks = settings.hooks ?? {};
   if (hooks.PreToolUse !== undefined && !Array.isArray(hooks.PreToolUse)) throw new Error('.claude/settings.json: "hooks.PreToolUse" is not an array');
   /** @param {any} h */
-  const isHarness = (h) => isObject(h) && typeof h.command === 'string' && h.command.includes(GUARD_MARKER);
+  const isHarness = (h) => isObject(h) && typeof h.command === 'string' && GUARD_MARKER.test(h.command);
   /** @type {any[]} */
   const kept = [];
   for (const entry of hooks.PreToolUse ?? []) {
