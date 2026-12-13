@@ -67,10 +67,13 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
 3. **Bot-Rechte:** `nordbrise-agent` bekommt Write auf dem Projekt. Auf `nordbriselabs/harness`
    bekommt er nur **Triage**. **Sonst niemand mit Schreibrecht auf dem Projekt.** Der Lesefilter
    vertraut den Logins von dir und dem Bot. Das ist nur sicher, solange niemand sonst schreiben
-   darf.
+   darf. Das Token des Bots hat keinen `workflow`-Scope (Fine-grained: keine Permission
+   „Workflows“), damit er keine Workflows ändern kann. Unter Settings → Actions → General →
+   Workflow permissions wählst du „Read repository contents and packages permissions“.
 4. **Ruleset für `main`** (Settings → Rules → Rulesets):
    - Pull Request erforderlich, 0 Freigaben
-   - nur Squash-Merges
+   - nur Squash-Merges. Unter Settings → General → Pull Requests stellst du die Squash-Nachricht
+     auf „Pull request title“, damit der Conventional-Commit-Titel im Log landet.
    - Required checks: `guardrails` (in der Liste heißt er `guardrails / guardrails`) und die
      Projekt-Checks
    - Merge Queue an
@@ -78,6 +81,8 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
      stehen. Normale Bot-PRs mergen ohne dich.
    - Bypass: Rolle „Repository admin“, Modus „For pull requests only“. Du bist der einzige Code
      Owner und kannst deine eigenen PRs nicht freigeben. So mergst du sie trotzdem.
+   - Zweites Ruleset für Tags, Ziel `v*` oder alle Tags: Erstellen, Ändern und Löschen
+     beschränken, Bypass nur „Repository admin“. So legst nur du Tags an.
 5. **Ruleset im Harness-Repo:** Auch hier „Require review from Code Owners“ an, mit demselben
    Bypass. Jede Änderung am Harness landet über die Update-PRs in allen Projekten.
 6. **Cloud-Umgebung „Autopilot“** in claude.ai mit der Umgebungsvariable

@@ -225,3 +225,32 @@ test('codeownersMatch follows the gitignore subset', () => {
   assert.ok(codeownersMatch('**/src-tauri/tauri.conf.json', 'src-tauri/tauri.conf.json'));
   assert.ok(!codeownersMatch('src-tauri/tauri.conf.json', 'x/src-tauri/tauri.conf.json'));
 });
+
+test('README.md covers bot token scope, workflow permissions, tag ruleset and squash message', () => {
+  const text = read('README.md');
+  for (const s of ['`workflow`', 'Workflow permissions', 'Read repository contents', '`v*`', 'Pull request title']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+});
+
+test('skills/orchestrate/SKILL.md updates a branch only on conflicts and reviews Dependabot PRs twice', () => {
+  const text = flat(read('skills/orchestrate/SKILL.md'));
+  assert.ok(!text.includes('origin/<branch>..origin/main'), 'still updates a branch merely because it is behind');
+  assert.match(text, /merge queue/i);
+  const step4 = text.slice(text.indexOf('## Step 4'), text.indexOf('## Step 5'));
+  assert.ok(step4.includes('`reviewer`') && step4.includes('`security-reviewer`'), 'Dependabot PRs need reviewer and security-reviewer');
+});
+
+test('docs/design.md notes the vendored install and HARNESS_AUTONOMOUS=1 at the top', () => {
+  const top = read('docs/design.md').split('## 1.')[0];
+  for (const s of ['Änderung nach dem Spike', 'docs/spike-2026-12.md', 'HARNESS_AUTONOMOUS=1']) assert.ok(top.includes(s), `missing: ${s}`);
+});
+
+test('templates/project/CLAUDE.md asks for commands the guard allows', () => {
+  const text = flat(read('templates/project/CLAUDE.md'));
+  for (const s of ['guard', 'npm', 'pnpm', 'pytest', './script.sh', 'Autopilot']) assert.ok(text.includes(s), `missing: ${s}`);
+});
+
+test('regeln.md updates a branch with git merge --no-edit origin/main', () => {
+  assert.ok(read('regeln.md').includes('`git merge --no-edit origin/main`'));
+});
