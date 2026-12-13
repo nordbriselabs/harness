@@ -18,12 +18,16 @@ const USAGE = 'usage: enqueue.mjs <pr-number> <reviewed-head-sha>';
 
 /**
  * @typedef {{author: string, headRef: string, headSha: string, reviewedSha: string,
- *   labels: string[], files: string[], stopIssueLabels: string[]}} GateInput
+ *   labels: string[], files: string[], stopIssueLabels: string[],
+ *   repo: string, headRepo: string | null, baseRef: string, defaultBranch: string}} GateInput
  */
 
+/** @param {string[]} labels @param {string} name */
+const hasLabel = (labels, name) => labels.some((l) => l.toLowerCase() === name);
+
 /**
- * Returns the first failing reason, in this order: author/branch, reviewed SHA, on-hold,
- * rule files, autopilot-stop.
+ * Returns the first failing reason, in this order: author/branch, head repository, base branch,
+ * reviewed SHA, on-hold, rule files, autopilot-stop. Label names match case-insensitively.
  * @param {GateInput} pr
  * @returns {{merge: true} | {merge: false, reason: string}}
  */
@@ -31,15 +35,32 @@ export function mergeGate(pr) {
   const botPr = pr.author === BOT && pr.headRef.startsWith('claude/');
   const dependabotPr = pr.author === DEPENDABOT && pr.headRef.startsWith('dependabot/');
   if (!botPr && !dependabotPr) return { merge: false, reason: 'author or branch is not allowed to merge' };
+  if (pr.headRepo === null || pr.headRepo.toLowerCase() !== pr.repo.toLowerCase()) return { merge: false, reason: 'head is not in this repository' };
+  if (pr.baseRef !== pr.defaultBranch) return { merge: false, reason: 'base is not the default branch' };
   if (!pr.reviewedSha || pr.headSha !== pr.reviewedSha) return { merge: false, reason: 'head SHA differs from the reviewed SHA' };
-  if (pr.labels.includes('on-hold')) return { merge: false, reason: 'PR is on-hold' };
+  if (hasLabel(pr.labels, 'on-hold')) return { merge: false, reason: 'PR is on-hold' };
   if (pr.files.some(isRulePath)) return { merge: false, reason: 'founder merges rule files' };
-  if (pr.stopIssueLabels.includes('autopilot-stop')) return { merge: false, reason: 'autopilot-stop is set' };
+  if (hasLabel(pr.stopIssueLabels, 'autopilot-stop')) return { merge: false, reason: 'autopilot-stop is set' };
   return { merge: true };
 }
 
 /** @param {any} v */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Validates the parts of a pull request response that the gate and the final head check use.
+ * @param {any} pr
+ */
+function checkedPull(pr) {
+  if (!isObject(pr) || !isObject(pr.user) || typeof pr.user.login !== 'string' || !isObject(pr.head)
+    || typeof pr.head.ref !== 'string' || typeof pr.head.sha !== 'string' || typeof pr.state !== 'string'
+    || !isObject(pr.base) || typeof pr.base.ref !== 'string') {
+    throw new Error('unexpected pull request shape');
+  }
+  const headRepo = pr.head.repo;
+  if (headRepo !== null && (!isObject(headRepo) || typeof headRepo.full_name !== 'string')) throw new Error('unexpected pull request shape');
+  return { pr, headRepo: headRepo === null ? null : /** @type {string} */ (headRepo.full_name) };
+}
 
 /** @param {any} labels @returns {string[]} */
 function labelNames(labels) {
@@ -67,11 +88,9 @@ function ghPut(endpoint) {
  * @returns {Promise<{input: GateInput, open: boolean}>}
  */
 async function load(base, n, reviewedSha, read) {
-  const pr = await read(`${base}/pulls/${n}`);
-  if (!isObject(pr) || !isObject(pr.user) || typeof pr.user.login !== 'string' || !isObject(pr.head)
-    || typeof pr.head.ref !== 'string' || typeof pr.head.sha !== 'string' || typeof pr.state !== 'string') {
-    throw new Error('unexpected pull request shape');
-  }
+  const { pr, headRepo } = checkedPull(await read(`${base}/pulls/${n}`));
+  const repoInfo = await read(base);
+  if (!isObject(repoInfo) || typeof repoInfo.default_branch !== 'string' || repoInfo.default_branch === '') throw new Error('unexpected repository shape');
   const labels = labelNames(pr.labels);
 
   const rawFiles = await fetchAll(`${base}/pulls/${n}/files`, { ghJson: read });
@@ -96,7 +115,10 @@ async function load(base, n, reviewedSha, read) {
   }
   return {
     open: pr.state === 'open',
-    input: { author: pr.user.login, headRef: pr.head.ref, headSha: pr.head.sha, reviewedSha, labels, files, stopIssueLabels },
+    input: {
+      author: pr.user.login, headRef: pr.head.ref, headSha: pr.head.sha, reviewedSha, labels, files, stopIssueLabels,
+      repo: base.slice('repos/'.length), headRepo, baseRef: pr.base.ref, defaultBranch: repoInfo.default_branch,
+    },
   };
 }
 
@@ -119,6 +141,9 @@ export async function main(argv, deps = {}) {
     if (!open) return { code: 1, stdout: '', stderr: 'enqueue: PR is not open\n' };
     const verdict = mergeGate(input);
     if (!verdict.merge) return { code: 1, stdout: '', stderr: `enqueue: refused: ${verdict.reason}\n` };
+    // The head may have moved while the gate ran: look once more right before queuing.
+    const latest = checkedPull(await (deps.ghJson ?? ghJson)(`${base}/pulls/${n}`)).pr;
+    if (latest.head.sha !== sha) return { code: 1, stdout: '', stderr: 'enqueue: refused: head SHA changed before queuing\n' };
     await (deps.ghPut ?? ghPut)(`${base}/pulls/${n}/ccr/auto_merge`);
     return { code: 0, stdout: `enqueue: PR #${n} is in the merge queue\n`, stderr: '' };
   } catch (err) {
