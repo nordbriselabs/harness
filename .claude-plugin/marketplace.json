@@ -1,0 +1,1 @@
+{ "name": "nordbriselabs", "owner": { "name": "nordbriselabs" }, "plugins": [ { "name": "harness", "source": "./", "description": "Spike" } ] }
