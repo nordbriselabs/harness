@@ -14,7 +14,7 @@
         "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
       },
       {
-        "matcher": "^mcp__.*[Gg]it[Hh]ub.*__",
+        "matcher": "^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__",
         "hooks": [{ "type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs", "onFailure": "block" }]
       }
     ]

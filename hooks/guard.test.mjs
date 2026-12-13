@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { decide, isActive, splitCommand } from './guard.mjs';
 import { isRulePath } from './rule-paths.mjs';
 
-const ACTIVE = { CLAUDE_CODE_REMOTE: 'true' };
+const ACTIVE = { HARNESS_AUTONOMOUS: '1', HOME: '/home/u' };
 
 /** @param {object} [over] */
 function makeDeps(over = {}) {
@@ -36,9 +36,10 @@ function allowed(command, deps) {
 }
 
 describe('isActive', () => {
-  it('is active in cloud runs and autonomous local runs only', () => {
-    assert.equal(isActive({ CLAUDE_CODE_REMOTE: 'true' }), true);
+  it('is active only with HARNESS_AUTONOMOUS=1 (R1)', () => {
+    assert.equal(isActive({ CLAUDE_CODE_REMOTE: 'true' }), false);
     assert.equal(isActive({ HARNESS_AUTONOMOUS: '1' }), true);
+    assert.equal(isActive({ CLAUDE_CODE_REMOTE: 'true', HARNESS_AUTONOMOUS: '1' }), true);
     assert.equal(isActive({}), false);
     assert.equal(isActive({ CLAUDE_CODE_REMOTE: 'false', HARNESS_AUTONOMOUS: '0' }), false);
   });
@@ -61,7 +62,6 @@ describe('shell parsing', () => {
 
 describe('allowed commands', () => {
   for (const c of [
-    'git push origin claude/12-foo',
     'git push -u origin HEAD',
     'git push origin HEAD:claude/x 2>&1',
     'gh api repos/o/r/issues -f title=t',
@@ -93,6 +93,18 @@ describe('allowed commands', () => {
 });
 
 describe('git push', () => {
+  it('allows the current claude/ branch and fully qualified claude/ branches', () => {
+    allowed('git push origin claude/12-foo', makeDeps({ currentBranch: () => 'claude/12-foo' }));
+    allowed('git push origin refs/heads/claude/y');
+    allowed('git push origin HEAD:refs/heads/claude/y');
+    allowed('git push origin HEAD:claude/y');
+    allowed('git push');
+  });
+  it('blocks a bare claude/ name that is not the current branch (could be a tag, R7)', () => {
+    blocked('git push origin claude/y');
+    blocked('git push origin claude/a:claude/b');
+    blocked('git push origin v1:refs/tags/claude/x');
+  });
   it('blocks main, tags, force and deletes', () => {
     blocked('git push origin main');
     blocked('git push origin HEAD:main');
@@ -258,10 +270,14 @@ describe('rule paths', () => {
     'CLAUDE.md', 'apps/x/CLAUDE.md', 'LEITLINIE.md', '.claude/settings.json', '.github/CODEOWNERS',
     'LICENSE', 'LICENCE', 'packages/a/LICENSE-MIT', 'NOTICE', 'NOTICE.md', 'CODEOWNERS', 'docs/CODEOWNERS',
     'app.json', 'app.config.ts', 'eas.json', 'src-tauri/tauri.conf.json', '.mcp.json', './CLAUDE.md',
+    // R5: any depth, any case
+    'apps/x/app.json', 'apps/x/.claude/settings.json', 'apps/x/.github/x.yml', 'apps/x/.mcp.json', 'apps/x/eas.json',
+    'apps/x/app.config.js', 'apps/x/LEITLINIE.md', 'apps/x/NOTICE', 'apps/x/CODEOWNERS', 'claude.md', 'License.txt',
+    '.GitHub/workflows/ci.yml', 'src/license.ts',
   ]) {
     it(`is a rule path: ${p}`, () => assert.equal(isRulePath(p), true));
   }
-  for (const p of ['src/a.ts', 'docs/adr/0040-x.md', 'apps/x/app.json', 'docs/LEITLINIE-notes.md', 'src/license.ts', 'claude.md.bak']) {
+  for (const p of ['src/a.ts', 'docs/adr/0040-x.md', 'docs/LEITLINIE-notes.md', 'src/LicenseCheck.ts', 'src/NoticeBanner.tsx', 'claude.md.bak']) {
     it(`is no rule path: ${p}`, () => assert.equal(isRulePath(p), false));
   }
 });
@@ -301,8 +317,9 @@ describe('activation', () => {
     assert.equal(decide({ tool_name: 'Edit', tool_input: { file_path: '/repo/CLAUDE.md' } }, inactive).allow, true);
     assert.equal(decide({ tool_name: 'mcp__github__merge_pull_request', tool_input: {} }, inactive).allow, true);
   });
-  it('HARNESS_AUTONOMOUS=1 activates the guard', () => {
+  it('HARNESS_AUTONOMOUS=1 activates the guard; CLAUDE_CODE_REMOTE alone does not (R1)', () => {
     blocked('git push origin main', makeDeps({ env: { HARNESS_AUTONOMOUS: '1' } }));
+    allowed('git push origin main', makeDeps({ env: { CLAUDE_CODE_REMOTE: 'true' } }));
   });
   it('GUARD_SELFTEST is blocked with "guard active"', () => {
     assert.deepEqual(bash('echo GUARD_SELFTEST'), { allow: false, reason: 'guard active' });
@@ -328,6 +345,7 @@ describe('hook process', () => {
   it('fails closed on unreadable input when active', () => {
     assert.equal(run('not json', ACTIVE).status, 2);
     assert.equal(run('not json', {}).status, 0);
+    assert.equal(run('not json', { CLAUDE_CODE_REMOTE: 'true' }).status, 0);
   });
   it('allows everything when inactive', () => {
     assert.equal(run(call('git push origin main'), {}).status, 0);
@@ -340,12 +358,149 @@ describe('hooks.json', () => {
     const entries = config.hooks.PreToolUse;
     assert.deepEqual(
       entries.map((/** @type {any} */ e) => e.matcher),
-      ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^mcp__.*[Gg]it[Hh]ub.*__'],
+      ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__'],
     );
     for (const e of entries) {
       assert.deepEqual(e.hooks, [
         { type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs', onFailure: 'block' },
       ]);
     }
+  });
+});
+
+describe('fix round 1', () => {
+  /** @param {string} tool @param {object} input */
+  const call = (tool, input) => decide({ tool_name: tool, tool_input: input }, makeDeps());
+
+  it('R2: blocks edits of issue and PR bodies, allows creating with a body', () => {
+    blocked('gh api -X PATCH repos/o/r/issues/3 -f body=x');
+    blocked('gh api -X PATCH repos/o/r/pulls/3 -F body=@/tmp/b.md');
+    blocked('gh api -X PATCH repos/o/r/issues/3 --input /tmp/b.json');
+    blocked('gh issue edit 3 --body x');
+    blocked('gh pr edit 3 --body-file /tmp/b.md');
+    blocked('gh issue edit 3 -b x');
+    assert.equal(call('mcp__github__update_issue', { issue_number: 3, body: 'x' }).allow, false);
+    allowed('gh api -X PATCH repos/o/r/issues/3 -f state=closed');
+    allowed('gh api repos/o/r/issues -f title=t -f body=b');
+    allowed('gh api repos/o/r/pulls -f head=claude/x -f base=main -f title=t -f body=b');
+    allowed('gh issue edit 3 --add-label prio');
+  });
+
+  it('R3: blocks piping into shells and interpreters, shell scripts, source and base64 -d', () => {
+    for (const c of [
+      'printf "x" | sh', 'echo x | bash', 'cat a | zsh', 'cat a.js | node', 'cat a.py | python3', 'cat a | perl',
+      'cat a | ruby', 'node - < a.js', 'python3 < a.py', 'sh script.sh', 'bash ./x.sh', 'bash', 'source x.sh', '. ./x.sh',
+      'echo eA== | base64 -d', 'cat x | base64 --decode > y',
+    ]) {
+      blocked(c);
+    }
+    allowed('node scripts/check-size.mjs');
+    allowed('cat data.json | node scripts/x.mjs');
+    allowed('python3 tools/x.py');
+    allowed('base64 -d in.txt');
+    allowed('bash -c "npm test"');
+  });
+
+  it('R4: blocks shell writes to rule paths and .git/', () => {
+    for (const c of [
+      'echo x > CLAUDE.md', 'echo x >> apps/a/CLAUDE.md', 'cat x > .github/workflows/ci.yml', 'echo x >.git/hooks/pre-push',
+      'rm CLAUDE.md', 'rm -rf .github', 'mv a.md CLAUDE.md', 'mv CLAUDE.md a.md', 'cp /tmp/x.md CLAUDE.md', 'cp /tmp/CLAUDE.md .',
+      'cp -t .claude a.json', 'tee LEITLINIE.md', 'chmod +x .git/hooks/x', 'ln -sf /tmp/e .mcp.json', 'sed -i s/a/b/ CLAUDE.md',
+      'truncate -s 0 CODEOWNERS', 'rm -rf *', 'rm .git*', 'git checkout main -- CLAUDE.md', 'git restore --source main .github/x.yml',
+      'git rm LICENSE', 'echo x > ~/.bashrc', 'echo x > $F', 'cd apps && echo x > CLAUDE.md',
+    ]) {
+      blocked(c);
+    }
+    for (const c of [
+      'echo x > out.txt', 'npm test 2>&1 >/dev/null', 'cp CLAUDE.md /tmp/x.md', 'rm -rf dist', 'sed s/a/b/ CLAUDE.md',
+      'git checkout claude/x', 'git restore src/a.ts', 'rm -f build/*.o', 'tee /tmp/log.txt',
+    ]) {
+      allowed(c);
+    }
+  });
+
+  it('R6: blocks Edit/Write of user configuration and .git', () => {
+    for (const p of ['/home/u/.claude/settings.json', '/home/u/.gitconfig', '/home/u/.config/git/config', '/home/u/.config/gh/hosts.yml', '/home/u/.bashrc', '/home/u/.profile', '/home/u/.zshrc', '/repo/.git/config', '/repo/.git/hooks/pre-push']) {
+      assert.equal(call('Write', { file_path: p }).allow, false, p);
+    }
+    for (const p of ['/home/u/notes.md', '/home/u/.config/other/x', '/tmp/x.md']) {
+      assert.equal(call('Write', { file_path: p }).allow, true, p);
+    }
+  });
+
+  it('R7: the MCP check ignores case', () => {
+    assert.equal(call('mcp__GitHub__merge_pull_request', {}).allow, false);
+    assert.equal(call('MCP__github__merge_pull_request', {}).allow, false);
+    assert.ok(new RegExp('^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__').test('mcp__GITHUB__x'));
+  });
+
+  it('C1: # and trailing / do not defeat merge and comment-edit blocks', () => {
+    blocked("gh api -X PUT 'repos/o/r/pulls/3/merge#x'");
+    blocked('gh api -X PUT repos/o/r/pulls/3/merge/');
+    blocked("gh api -X PATCH 'repos/o/r/issues/comments/5#' -f body=x");
+    blocked('gh api -X PUT repos/o/r/pulls/3/merge/x');
+  });
+
+  it('C2: short-flag clusters do not hide the method', () => {
+    blocked('gh api -iXPATCH repos/o/r/issues/comments/5 -f body=x');
+    blocked('gh api -iXDELETE repos/o/r/pulls/comments/5');
+    blocked('gh api -iXGET repos/o/r/issues/3/comments');
+    blocked('gh api -Z repos/o/r/commits');
+    blocked('gh api --unknown repos/o/r/commits');
+    allowed('gh api -i repos/o/r/commits');
+  });
+
+  it('C3: heredoc tricks do not hide commands', () => {
+    blocked('((x = 1 << "1"))\ngh pr merge 1\n1');
+    blocked("cat <<'EOF'\ngh pr merge 1\nEOF");
+    blocked('[[ 1 << "1" ]]\ngh pr merge 1\n1');
+    allowed("cat > /tmp/n.md <<'EOF'\nplain notes\nEOF");
+  });
+
+  it('I4: GET is an allowlist', () => {
+    for (const c of [
+      'gh api repositories/123/issues/3/comments', 'gh api repos/o/r/commits/abc/pulls', 'gh api repos/o/r/events',
+      'gh api user/issues', 'gh api issues', 'gh api repos/o/r/pulls/3/commits', 'gh api notifications', 'gh api repos/o/r/labels/x/y',
+    ]) {
+      blocked(c);
+    }
+    for (const c of [
+      'gh api repos/o/r', 'gh api repos/o/r/commits', 'gh api repos/o/r/commits/abc', 'gh api repos/o/r/commits/abc/status',
+      'gh api repos/o/r/commits/abc/statuses', 'gh api repos/o/r/actions/runs/1/jobs', 'gh api repos/o/r/milestones',
+      'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts', 'gh api repos/o/r/branches/main',
+      'gh api repos/o/r/compare/main...claude/x', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
+      'gh api repos/o/r/git/refs/heads/main', 'gh api user', 'gh api repos/{owner}/{repo}/pulls/3/files',
+    ]) {
+      allowed(c);
+    }
+  });
+
+  it('I5: git config execution gaps are closed', () => {
+    for (const c of [
+      'git -c diff.external=x diff', 'git -c trailer.x.cmd=y commit', 'git -c core.editor=vim commit', 'git grep -Ovim x',
+      'git grep --open-files-in-pager=vim x', 'git clone -c core.fsmonitor=x https://x/y', 'git clone --config=core.fsmonitor=x u',
+      'git config diff.external x', 'git config --global trailer.x.cmd y', 'git config --edit',
+    ]) {
+      blocked(c);
+    }
+    for (const c of [
+      'git -c core.editor=true rebase --continue', 'git -c user.name=bot -c user.email=b@x commit -m x', 'git config user.email a@b',
+      'git config --get remote.origin.url', 'git config --list', 'git clone https://github.com/o/r', 'git grep -n foo',
+    ]) {
+      allowed(c);
+    }
+  });
+
+  it('I6: flag spellings and review events', () => {
+    for (const c of [
+      'gh pr review 3 --approve=true', 'gh auth status --show-token=true', 'gh auth status -th github.com', 'gh config get oauth_token',
+      'gh api repos/o/r/pulls/3/reviews/9/events -F event=@/tmp/e.txt', 'gh api repos/o/r/pulls/3/reviews -f event=approve',
+      'gh api repos/o/r/pulls/3/reviews -f event=APPROVE_X',
+    ]) {
+      blocked(c);
+    }
+    allowed('gh api repos/o/r/pulls/3/reviews -f event=COMMENT -f body=ok');
+    allowed('gh api repos/o/r/pulls/3/reviews/9/events -f event=REQUEST_CHANGES');
+    allowed('gh config list');
   });
 });
