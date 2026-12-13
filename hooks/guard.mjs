@@ -807,7 +807,7 @@ function checkPush(args, dir, deps) {
 const GH_ALLOWED = {
   auth: ['status'],
   pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'update-branch'],
-  issue: ['create', 'comment', 'edit', 'close', 'reopen', 'develop'],
+  issue: ['create', 'comment', 'edit', 'close', 'reopen'],
   label: ['list', 'create', 'edit'],
   release: ['list', 'download'],
   run: ['list', 'view', 'watch', 'download'],
@@ -846,8 +846,11 @@ function checkGh(args, ctx) {
   if (!Object.hasOwn(GH_ALLOWED, group)) return deny(`gh ${group} is not allowed for agents.`);
   const allowed = GH_ALLOWED[/** @type {keyof typeof GH_ALLOWED} */ (group)];
   if (allowed && !allowed.includes(sub)) return deny(`gh ${group} ${sub} is not allowed for agents (settings, releases, secrets, text by others).`);
-  // Only issue create may target another repository (wishes to nordbriselabs/harness); everything else reads or writes origin.
-  if (!(group === 'issue' && sub === 'create') && rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || /:\/\/|github\.com[/:]/i.test(a))) {
+  // Only issue create may target another repository, and only nordbriselabs/harness (wishes); everything else stays on origin.
+  if (group === 'issue' && sub === 'create') {
+    const problem = issueCreateTargetProblem(rest);
+    if (problem) return deny(problem);
+  } else if (rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || REPO_URL.test(a))) {
     return deny(`gh ${group} ${sub} works only on the origin repository: no -R/--repo, no URLs.`);
   }
   if (group === 'label' && sub === 'edit' && rest.some((a) => FOUNDER_LABEL.test(a))) return deny(FOUNDER_CONTROL);
@@ -871,6 +874,33 @@ function checkGh(args, ctx) {
     }
   }
   return ALLOW;
+}
+
+const REPO_URL = /:\/\/|github\.com[/:]/i;
+/** The one foreign repository agents may open issues in (regeln.md: wishes to the harness). */
+const HARNESS_REPO = /^((https:\/\/)?github\.com\/)?nordbriselabs\/harness$/i;
+
+/**
+ * gh issue create: -R/--repo (any spelling) only with nordbriselabs/harness; no other URL anywhere.
+ * @param {string[]} rest @returns {string | null}
+ */
+function issueCreateTargetProblem(rest) {
+  const refused = 'gh issue create goes to origin or, with -R, only to nordbriselabs/harness.';
+  for (let j = 0; j < rest.length; j += 1) {
+    const a = rest[j];
+    /** @type {string | undefined} */
+    let target;
+    if (longOption(a, ['--repo'])) {
+      const eq = a.indexOf('=');
+      target = eq < 0 ? rest[(j += 1)] : a.slice(eq + 1);
+    } else if (a.startsWith('-R')) {
+      target = a === '-R' ? rest[(j += 1)] : a.slice(a[2] === '=' ? 3 : 2);
+    } else if (shortCluster(a, 'R') || REPO_URL.test(a)) {
+      return refused;
+    } else continue;
+    if (target === undefined || !HARNESS_REPO.test(target)) return refused;
+  }
+  return null;
 }
 
 const API_METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
