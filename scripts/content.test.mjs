@@ -118,3 +118,23 @@ test('skills/orchestrate/SKILL.md alerts on guard failure, passes the nonce, ski
   }
   assert.ok(!text.includes('review-clean'), 'review state must not come from comment markers');
 });
+
+test('skills/propose-milestone/SKILL.md has frontmatter name: propose-milestone and a description', () => {
+  const fm = frontmatter(read('skills/propose-milestone/SKILL.md'));
+  assert.ok(fm, 'no frontmatter');
+  assert.equal(fm.fields.name, 'propose-milestone');
+  assert.ok(fm.fields.description && fm.fields.description.length > 20, 'description missing or too short');
+});
+
+test('skills/propose-milestone/SKILL.md names the state tool, the revision marker, pushes and every proposal section', () => {
+  const text = read('skills/propose-milestone/SKILL.md');
+  for (const s of ['milestone-state.mjs', 'revised-at', 'PushNotification', '<!-- milestone: reminded -->',
+    '<!-- milestone: started -->', '<!-- milestone: final-report -->', 'Startet in 2 Tagen', 'Gestartet']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  for (const s of PROPOSAL_SECTIONS) assert.ok(text.includes(s), `missing proposal section: ${s}`);
+  assert.ok(!text.includes('merge-ready'), 'mentions merge-ready');
+  assert.ok(!text.includes('CLAUDE_PLUGIN_ROOT'), 'mentions CLAUDE_PLUGIN_ROOT');
+  assert.ok(!text.includes('run-lock.mjs'), 'must not touch the run lock');
+  assert.doesNotMatch(text, /harness:[\w-]/, 'uses a harness: prefix');
+});
