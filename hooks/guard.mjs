@@ -9,8 +9,8 @@
  * bash cannot read the command differently. Then they are checked against an allowlist: a small shell syntax (plain words,
  * `&&`, `||`, `;`, newlines, pipes into filters, a few redirects, `$HOME`,
  * `$?`) and a list of programs with their allowed forms. Everything else is denied. git and gh
- * get their own allowlists: pushes only to `claude/…`, no merges (the `automerge` workflow
- * merges), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
+ * get their own allowlists: pushes only to `claude/…`, no merges (the orchestrator enqueues via bin/enqueue.mjs
+ * instead), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
  * issue and PR text (agents read it through bin/gh-read.mjs with its author filter). Edit/Write
  * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off.
  *
@@ -51,7 +51,7 @@ export const isActive = (env) => env.HARNESS_AUTONOMOUS === '1';
 
 const HAS_EXPANSION = /[$`]/;
 const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (author filter).';
-const NO_MERGE = 'agents never merge; the automerge workflow merges after review.';
+const NO_MERGE = 'agents never merge; the orchestrator enqueues reviewed PRs through bin/enqueue.mjs.';
 const NOT_ALLOWED = 'is not on the harness command allowlist';
 
 // ---------------------------------------------------------------------------------------------
@@ -924,7 +924,7 @@ function checkApi(args, ctx) {
     return deny('spell the gh api endpoint out literally, without escapes or dot segments.');
   }
   if (SETTINGS.test(literal)) return deny('rulesets, secrets, branch protection, hooks and keys belong to the founder.');
-  if (/(^|\/)merges?(\/|$)|(^|\/)ccr(\/|$)|auto_merge/i.test(literal)) return deny(`${NO_MERGE} Enqueueing goes through bin/enqueue.mjs.`);
+  if (/(^|\/)merges?(\/|$)|(^|\/)ccr(\/|$)|auto_merge/i.test(literal)) return deny(NO_MERGE);
   if (fields.some((f) => f.key === 'body') && /\/(issues|pulls)\/\d+$/i.test(literal)) {
     return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
   }

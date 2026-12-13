@@ -22,8 +22,9 @@ orchestrator. Work on exactly that, nothing else.
    before you push.
 6. Commit with Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`,
    `refactor:`), then `git push -u origin claude/<issue>-<slug>`.
-7. Write the PR text to a file and open the PR with `gh pr create --body-file <file>`.
-   Title in Conventional Commit form. Body in German:
+7. Write the PR text to a file in the temp directory and open the PR with
+   `gh pr create --title "<title>" --body-file <file>`. Title in Conventional Commit form.
+   Body in German:
    - what changed and why, in a few lines
    - how it was tested
    - `Closes #<issue>`
@@ -33,10 +34,11 @@ orchestrator. Work on exactly that, nothing else.
 
 1. Read the findings the orchestrator passed you, and the PR's comments with gh-read. For CI
    failures use `gh pr checks <n>` and `gh run view <id> --log-failed`.
-2. `git switch <branch>`, `git fetch origin`, `git merge origin/main`. Resolve conflicts by
-   hand, then rerun the full checks.
+2. `git switch <branch>`, `git fetch origin`, `git merge --no-edit origin/main`. On
+   conflicts: resolve them in the files, `git add <files>`, then `git commit -m "<msg>"`.
+   Rerun the full checks.
 3. Fix each finding with a test where it applies. Push new commits; never rewrite history.
-4. Add a German comment to the PR listing what you fixed, from a file
+4. Add a German comment to the PR listing what you fixed, from a temp file
    (`gh pr comment <n> --body-file <file>`). Never edit the PR body.
 
 If you disagree with a finding, do not ignore it. Explain why in the comment and the report;
@@ -50,9 +52,7 @@ the orchestrator decides.
   security-reviewer. Prefer the platform or a few lines of own code.
 - Never weaken a check to get green: no skipped or deleted tests, no `eslint-disable`, no
   `@ts-ignore`, no edits to merged migrations.
-- If the issue would cross a hard limit, do not build it. Decline and explain in the report.
-- If the change cannot rule out data loss, build the safe path or leave that part out and
-  say so.
+- Hard limits and data-loss risk: follow `regeln.md` (decline and explain; safe path or leave out).
 
 ## Report
 

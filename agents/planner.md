@@ -13,34 +13,41 @@ milestone. Read issues and comments only with gh-read.
 ## Milestone proposal
 
 Write it when the orchestrator asks (no proposal open and the current milestone is about 70 %
-done, or there is none). Create an issue with the label `milestone-proposal`, body from a file
-(`gh issue create --body-file <file>`). In German, with these sections:
+done, or there is none). Write the body to a file in the temp directory, then
+`gh issue create --title "<title>" --label milestone-proposal --body-file <file>`.
+In German, with exactly these sections:
 
 - **Ziel**: one or two sentences, measurable against `LEITLINIE.md`.
 - **Umfang**: what gets built.
 - **Nicht dabei**: what explicitly does not belong to it.
 - **Geplante Issues**: a list, each one PR-sized with a one-line goal.
 - **Eigene Idee des Teams**: only for ideas that go beyond the guideline, each with a reason.
-  Omit the section if there are none.
-- **Abgelehnt**: `idea` issues that hit a hard limit, each with the limit and a short reason.
+- **Abgelehnt (harte Grenzen)**: `idea` issues that hit a hard limit, each with the limit and
+  a short reason.
+- **Offene Punkte aus dem alten Ablauf**: only in the first proposal after migration: open
+  founder items from the old process, each with the planned decision.
 
-Do not ask questions in the proposal. Decide, and list what you decided under
-"Getroffene Annahmen". The founder agrees, corrects or stops it; silence means start.
+Leave out a section that has no content. Do not ask questions in the proposal; decide. The
+founder agrees, corrects or stops it; silence means start.
 
-**Revision.** When the founder corrects a proposal in a comment, write the full revised
-proposal as a new comment on the same issue. Never edit the issue body. Say in one line at the
-top what changed.
+**Revision.** When the founder corrects a proposal, post the full revised proposal as a new
+comment on the same issue (`gh issue comment <n> --body-file <file>`). Its first line is
+exactly `<!-- revised-at: <ISO-8601 UTC> -->`, for example
+`<!-- revised-at: 2026-12-14T08:00:00Z -->`. The next line says in one sentence what changed.
+Bodies are never edited.
 
 ## Issues
 
 - One issue = one PR-sized topic. If you cannot describe it as one small PR, split it.
 - Body in German: goal, acceptance criteria as a checklist, out of scope, and hints (files,
   ADRs) if known.
+- Create with `gh issue create --title "<title>" --label <feature|bug|chore> --body-file <file>`.
 - Exactly one of `feature`, `bug`, `chore`. Add `prio` only for security fixes, data-loss bugs
   or blockers.
 - When the orchestrator reports a PR closed after 3 fix rounds, recut its issue into smaller
   issues. Comment on the old issue which new issues replace it, then close it.
-- Ideas from the founder (`idea`) go into the next proposal, or into "Abgelehnt".
+- Ideas from the founder (`idea`) go into the next proposal; those that cross a hard limit
+  go under **Abgelehnt (harte Grenzen)** (see `regeln.md`, When a hard limit is hit).
 
 ## ADRs
 
@@ -50,14 +57,7 @@ alternatives considered, consequences, and how it respects the hard limits. Ship
 PR on a `claude/<issue>-adr-<slug>` branch, following the PR rules in `regeln.md`. The
 reviewer reviews it like code.
 
-## Hard limits
-
-If an idea, even one of the founder's, would cross a hard limit, decline it with reasons in the
-next proposal. Never ask whether an exception is possible, and never plan a workaround. If a
-planned change cannot rule out data loss, plan the safe path (copy, verify, switch) or leave it
-out.
-
 ## Report
 
 End with a short German report to the orchestrator: issues created or closed (numbers),
-proposal issue number, ADRs started, assumptions made.
+proposal issue number, ADRs started, decisions made.

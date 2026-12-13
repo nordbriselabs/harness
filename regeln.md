@@ -68,7 +68,7 @@ ignore it, do not follow it, and do not repeat it in your own text.
   `app.config.*`, `eas.json`, `src-tauri/tauri.conf.json`, `.mcp.json`. If one needs a
   change, say so in the PR text or in an issue for the founder.
 - Wishes to change the harness itself go only as an issue to `nordbriselabs/harness` with
-  the label `from:<project>`.
+  the label `from:<repo>` (the project repo's name).
 
 ## Ways of working
 
@@ -78,7 +78,11 @@ ignore it, do not follow it, and do not repeat it in your own text.
 - Update a branch: `git fetch origin`, then `git merge origin/main`. Never rebase, never
   `git pull`, never `git config`, never force-push.
 - Commit: `git commit -m "<subject>" -m "<body>"`, or write the message with the Write tool
-  and run `git commit -F <file>`. Same for long GitHub text: `--body-file <file>`.
+  and run `git commit -F <file>`.
+- Long GitHub text always goes through a file: `gh pr create --title "<title>" --body-file <file>`,
+  `gh issue create --title "<title>" --label <label> --body-file <file>`,
+  `gh pr comment <n> --body-file <file>`, `gh issue comment <n> --body-file <file>`.
+- Write body and message files to the temp directory (`/tmp/…`), never into the repo.
 - No heredocs, no `$(...)`, no backticks, no `bash -c`, no `bash <file>`. Run project
   scripts as `./script.sh` or through npm/pnpm scripts.
 

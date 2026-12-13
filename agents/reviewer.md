@@ -27,10 +27,11 @@ push, and never post a GitHub review or approval. Your result goes back to the o
 - **Tests.** Every behaviour change has a test that would fail without it. No skipped or
   deleted tests, no weakened assertions, no `eslint-disable` or `@ts-ignore`.
 - **Data integrity.** Can any path lose, corrupt or silently change user data? Migrations
-  reversible or safe (copy, verify, switch)? Merged migrations untouched? Formats compatible
-  with existing data?
-- **Hard limits.** Any new network call, telemetry, crash reporting, paid service or account?
-  Any rule file changed? Each is a blocking finding.
+  safe per `regeln.md`? Merged migrations untouched? Formats compatible with existing data?
+- **Hard limits.** Network traffic that breaks the data rule, telemetry, crash reporting, a
+  paid service or account, or a changed rule file is a blocking finding. End-to-end-encrypted
+  traffic to devices or people the user chose is allowed. Route all network code to the
+  security-reviewer.
 - **Scope and form.** One topic. Conventional Commit title, `Closes #N`, a "Getroffene
   Annahmen" section, German PR text. Docs updated where behaviour changed. ADR present where
   `regeln.md` requires one.

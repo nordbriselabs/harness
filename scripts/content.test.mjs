@@ -71,3 +71,25 @@ for (const rel of ['regeln.md', ...AGENTS.map((n) => `agents/${n}.md`)]) {
     assert.doesNotMatch(text, /harness:[\w-]/, 'uses a harness: prefix');
   });
 }
+
+const PROPOSAL_SECTIONS = [
+  'Ziel', 'Umfang', 'Nicht dabei', 'Geplante Issues', 'Eigene Idee des Teams',
+  'Abgelehnt (harte Grenzen)', 'Offene Punkte aus dem alten Ablauf',
+];
+
+test('planner.md names every milestone proposal section', () => {
+  const text = read('agents/planner.md');
+  for (const s of PROPOSAL_SECTIONS) assert.ok(text.includes(`**${s}**`), `missing proposal section: ${s}`);
+});
+
+test('planner.md defines the revised-at marker for revisions', () => {
+  assert.ok(read('agents/planner.md').includes('<!-- revised-at: <ISO-8601 UTC> -->'));
+});
+
+test('the milestone proposal does not carry a Getroffene Annahmen section', () => {
+  assert.ok(!read('agents/planner.md').includes('Getroffene Annahmen'));
+});
+
+test('regeln.md writes the harness label as from:<repo>', () => {
+  assert.ok(!read('regeln.md').includes('from:<project>'));
+});

@@ -166,8 +166,8 @@ describe('dangerous gh and git commands', () => {
     it(`blocks ${c}`, () => blocked(c));
   }
   it('names the merge rule', () => {
-    assert.match(blocked('gh pr merge 3'), /automerge/);
-    assert.match(blocked('gh api -X PUT repos/o/r/pulls/3/merge'), /automerge/);
+    assert.match(blocked('gh pr merge 3'), /orchestrator enqueues/);
+    assert.match(blocked('gh api -X PUT repos/o/r/pulls/3/merge'), /orchestrator enqueues/);
   });
   it('blocks writes when the repository cannot be read', () => {
     blocked('gh api repos/o/r/issues -f title=t', makeDeps({ repo: () => { throw new Error('no origin'); } }));
