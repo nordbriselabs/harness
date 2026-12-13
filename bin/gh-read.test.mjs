@@ -42,7 +42,7 @@ describe('filterItems', () => {
         head: { sha: 's', ref: 'r', repo: { x: 1 } }, milestone: { number: 3, description: 'd' }, html_url: 'h', assignee: 'z', secret: 1,
         auto_merge: { merge_method: 'squash', enabled_by: { login: 'x' } } }],
       'pull');
-    assert.deepEqual(Object.keys(o).sort(), ['body', 'created_at', 'head', 'html_url', 'labels', 'milestone', 'number', 'queued', 'state', 'title', 'updated_at', 'user']);
+    assert.deepEqual(Object.keys(o).sort(), ['body', 'conflicts', 'created_at', 'head', 'html_url', 'labels', 'milestone', 'number', 'queued', 'state', 'title', 'updated_at', 'user']);
     assert.equal(o.queued, true);
     assert.deepEqual(o.labels, ['bug', 'idea']);
     assert.deepEqual(o.head, { sha: 's', ref: 'r' });
@@ -84,6 +84,24 @@ describe('queued (auto-merge / merge queue state) on pulls', () => {
   it('is not added outside pulls', () => {
     for (const kind of ['issue', 'issues', 'comments', 'reviews', 'review-comments']) {
       assert.ok(!('queued' in filterItems([pr({ auto_merge: {}, id: 1 })], kind)[0]), kind);
+    }
+  });
+});
+
+describe('conflicts (merge conflict with the base) on a single pull', () => {
+  const pr = (extra) => ({ ...item('nordbrise-agent'), auto_merge: null, ...extra });
+  it('is true only for mergeable_state dirty', () => {
+    assert.equal(filterItems([pr({ mergeable_state: 'dirty' })], 'pull')[0].conflicts, true);
+    for (const state of ['clean', 'behind', 'blocked', 'unstable', 'unknown', null, undefined]) {
+      assert.equal(filterItems([pr({ mergeable_state: state })], 'pull')[0].conflicts, false, String(state));
+    }
+  });
+  it('throws on a mergeable_state that is no string', () => {
+    for (const bad of [1, {}, [], true]) assert.throws(() => filterItems([pr({ mergeable_state: bad })], 'pull'), /unexpected type for mergeable_state/);
+  });
+  it('is only on the single pull (the list has no merge state)', () => {
+    for (const kind of ['pulls', 'issue', 'issues', 'comments']) {
+      assert.ok(!('conflicts' in filterItems([pr({ mergeable_state: 'dirty', id: 1 })], kind)[0]), kind);
     }
   });
 });

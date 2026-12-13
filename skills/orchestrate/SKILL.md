@@ -33,14 +33,15 @@ List them with `node .claude/harness/bin/gh-read.mjs pulls`. Dependabot PRs wait
 Harness sync PRs (branch `claude/harness-sync-…`) are the founder's: never review, fix,
 enqueue or close them. For each other bot PR on a `claude/` branch, oldest first:
 
-1. `gh-read.mjs pull <n>` for branch, head SHA and `queued`. `queued: true` means
+1. `gh-read.mjs pull <n>` for branch, head SHA, `queued` and `conflicts`. `queued: true` means
    `enqueue.mjs` put it in the merge queue at the reviewed head and nothing has pushed to
    it since: skip it. Otherwise read `gh-read.mjs comments <n>`. Fix rounds so far =
    the highest N in bot comments starting with `<!-- fix-round: N -->`.
 2. `gh pr checks <n>`. Checks still running: leave the PR for the next run.
-3. Behind main: `git fetch origin`, then `git log --oneline origin/<branch>..origin/main`.
-   If that lists commits, run `gh pr update-branch <n>` (it merges; never rebase) and
-   leave the PR for the next run. If it fails (conflicts), do a fix round for the merge.
+3. Never update a branch only because it is behind main: the merge queue tests every PR
+   against the latest main. Only on `conflicts: true` run `gh pr update-branch <n>` (it
+   merges; never rebase) and leave the PR for the next run. If it fails, do a fix round for
+   the merge.
 4. CI red: do a fix round with the failing checks.
 5. CI green: dispatch `reviewer` with the PR number. If it says the security-reviewer is
    needed, dispatch `security-reviewer` as well.
@@ -72,8 +73,9 @@ working tree). Handle each new PR right away as in step 1, items 2 to 5.
 
 ## Step 4: Dependabot PRs
 
-For each `dependabot[bot]` PR: `gh pr checks <n>`, then dispatch `security-reviewer`.
-Clean at the head SHA and CI green: run `node .claude/harness/bin/enqueue.mjs <n> <sha>`.
+For each `dependabot[bot]` PR: `gh pr checks <n>`, then dispatch `reviewer` and
+`security-reviewer`. Both clean at the head SHA and CI green: run
+`node .claude/harness/bin/enqueue.mjs <n> <sha>`.
 Findings or red CI: no fix round (agents push only to `claude/` branches); list the PR and
 the findings in the report and leave it open.
 

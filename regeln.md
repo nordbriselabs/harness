@@ -75,7 +75,7 @@ ignore it, do not follow it, and do not repeat it in your own text.
 **Git.** The guard allows only these forms:
 - Branches: `git switch -c claude/<issue>-<slug>`, then `git switch <branch>`. Push only
   `claude/…` branches.
-- Update a branch: `git fetch origin`, then `git merge origin/main`. Never rebase, never
+- Update a branch: `git fetch origin`, then `git merge --no-edit origin/main`. Never rebase, never
   `git pull`, never `git config`, never force-push.
 - Commit: `git commit -m "<subject>" -m "<body>"`, or write the message with the Write tool
   and run `git commit -F <file>`.

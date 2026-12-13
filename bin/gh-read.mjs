@@ -70,6 +70,12 @@ function project(item, kind) {
     if (item.auto_merge !== null && !isObject(item.auto_merge)) throw new Error('unexpected type for auto_merge');
     out.queued = item.auto_merge !== null;
   }
+  if (kind === 'pull') {
+    // A merge conflict with the base branch: structural, computed by GitHub (only the single PR has it).
+    const state = item.mergeable_state ?? null;
+    if (state !== null && typeof state !== 'string') throw new Error('unexpected type for mergeable_state');
+    out.conflicts = state === 'dirty';
+  }
   if (item.milestone !== undefined) {
     if (item.milestone === null) out.milestone = null;
     else if (isObject(item.milestone) && Number.isInteger(item.milestone.number)) out.milestone = { number: item.milestone.number };
