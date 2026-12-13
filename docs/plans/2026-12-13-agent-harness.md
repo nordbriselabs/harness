@@ -492,8 +492,10 @@ CI und der PR wird gemerged. Deshalb entfallen `automerge.yml` und das Label `me
     (harte Grenzen)` und beim ersten Lauf nach der Migration `Offene Punkte aus dem alten
     Ablauf`. Danach ein Push.
   - **Aktionen** aus `nextAction`: `remind` → Kommentar und Push „Startet in 2 Tagen“.
-    `revise` → `planner` überarbeitet den Issue-Text, Kommentar „Überarbeitet“, `revisedAt` =
-    jetzt (gespeichert als Marker `<!-- revised-at: ISO -->` im Body). `start` → Milestone
+    `revise` → `planner` schreibt den vollständigen überarbeiteten Vorschlag als neuen Kommentar
+    des Bots, dessen erste Zeile `<!-- revised-at: ISO -->` ist (Bodies werden nie bearbeitet).
+    `revisedAt` = Zeitstempel des jüngsten solchen Bot-Kommentars. Beim Start gilt der Inhalt des
+    jüngsten Revisions-Kommentars, sonst der Body. `start` → Milestone
     anlegen (`gh api repos/{o}/{r}/milestones`), Issues anlegen und zuordnen, Kommentar und Push
     „Gestartet“, Issue schließen.
   - **Abschlussbericht**, wenn der laufende Milestone keine offenen Issues mehr hat: Kommentar
