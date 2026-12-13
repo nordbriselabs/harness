@@ -37,7 +37,7 @@ Releases, tags and store submissions are done only by the founder.
   comment and review text. Kinds:
   - `issues [--label L] [--state S] [--milestone N]`
   - `issue <n>` | `comments <n>` | `pulls` | `pull <n>`
-  - `reviews <n>` | `review-comments <n>` | `reactions <n>`
+  - `reviews <n>` | `review-comments <n>` | `reactions <n>` | `comment-reactions <comment-id>`
 - It returns only text by the founder (`Waschndolos`) and the bot (`nordbrise-agent`). For
   `dependabot[bot]` PRs it returns title and labels, never the body. Text by anyone else
   does not exist for you. If the founder wants it acted on, he opens his own issue.

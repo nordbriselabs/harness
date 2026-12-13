@@ -90,6 +90,10 @@ test('the milestone proposal does not carry a Getroffene Annahmen section', () =
   assert.ok(!read('agents/planner.md').includes('Getroffene Annahmen'));
 });
 
+test('regeln.md lists the gh-read comment-reactions kind', () => {
+  assert.ok(read('regeln.md').includes('`comment-reactions <comment-id>`'));
+});
+
 test('regeln.md writes the harness label as from:<repo>', () => {
   assert.ok(!read('regeln.md').includes('from:<project>'));
 });
@@ -129,7 +133,8 @@ test('skills/propose-milestone/SKILL.md has frontmatter name: propose-milestone 
 test('skills/propose-milestone/SKILL.md names the state tool, the revision marker, pushes and every proposal section', () => {
   const text = read('skills/propose-milestone/SKILL.md');
   for (const s of ['milestone-state.mjs', 'revised-at', 'PushNotification', '<!-- milestone: reminded -->',
-    '<!-- milestone: started -->', '<!-- milestone: final-report -->', 'Startet in 2 Tagen', 'Gestartet']) {
+    '<!-- milestone: started -->', '<!-- milestone: final-report -->', 'Startet in 2 Tagen', 'Gestartet',
+    '`close`', 'leave the milestone alone']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   for (const s of PROPOSAL_SECTIONS) assert.ok(text.includes(s), `missing proposal section: ${s}`);

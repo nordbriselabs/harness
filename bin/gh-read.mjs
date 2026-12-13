@@ -14,7 +14,7 @@ const MAX_PAGES = 50;
 const USAGE = `usage: gh-read.mjs <kind> [args]
   issues [--label L] [--state S] [--milestone N]
   issue <n> | comments <n> | pulls | pull <n>
-  reviews <n> | review-comments <n> | reactions <n>`;
+  reviews <n> | review-comments <n> | reactions <n> | comment-reactions <comment-id>`;
 
 /** @param {any} v */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -41,7 +41,7 @@ function projectLabels(labels) {
 /** @param {any} item @param {string} kind */
 function project(item, kind) {
   const user = { login: item.user.login };
-  if (kind === 'reactions') {
+  if (kind === 'reactions' || kind === 'comment-reactions') {
     return { content: strOrNull('content', item.content), user, created_at: strOrNull('created_at', item.created_at) };
   }
   if (item.number !== undefined && !Number.isInteger(item.number)) throw new Error('unexpected type for number');
@@ -56,6 +56,11 @@ function project(item, kind) {
     updated_at: strOrNull('updated_at', item.updated_at),
     html_url: strOrNull('html_url', item.html_url),
   };
+  if (kind === 'comments') {
+    // Comment ids let callers read the reactions on one comment (comment-reactions).
+    if (!Number.isInteger(item.id)) throw new Error('unexpected type for id');
+    out.id = item.id;
+  }
   if (item.head !== undefined) {
     if (!isObject(item.head) || typeof item.head.sha !== 'string' || typeof item.head.ref !== 'string') throw new Error('unexpected type for head');
     out.head = { sha: item.head.sha, ref: item.head.ref };
@@ -149,6 +154,7 @@ const NUMBERED = {
   reviews: (n) => `pulls/${n}/reviews`,
   'review-comments': (n) => `pulls/${n}/comments`,
   reactions: (n) => `issues/${n}/reactions`,
+  'comment-reactions': (n) => `issues/comments/${n}/reactions`,
 };
 
 /** @param {string[]} args @returns {string|null} query string or null on bad usage */

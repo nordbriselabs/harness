@@ -66,9 +66,19 @@ describe('nextAction founder input', () => {
     const founderReactions = [{ content: '+1', createdAt: '2026-12-02T08:00:00Z' }];
     assert.equal(nextAction(input({ founderReactions })), 'start');
   });
-  it('counts a founder +1 reaction regardless of its time', () => {
-    const founderReactions = [{ content: '+1', createdAt: '2026-12-01T23:00:00Z' }];
+  it('ignores a founder +1 reaction from before the latest revision', () => {
+    const founderReactions = [{ content: '+1', createdAt: '2026-12-02T08:00:00Z' }];
+    assert.equal(nextAction(input({ founderReactions, revisedAt: '2026-12-03T12:00:00Z', now: '2026-12-03T13:00:00Z' })), 'none');
+    // Not even once the deadline of the revision runs: then the deadline decides, not the old +1.
+    assert.equal(nextAction(input({ founderReactions, revisedAt: '2026-12-03T12:00:00Z', now: '2026-12-08T13:00:00Z' })), 'remind');
+  });
+  it('counts a founder +1 reaction given after the latest revision', () => {
+    const founderReactions = [{ content: '+1', createdAt: '2026-12-03T12:01:00Z' }];
     assert.equal(nextAction(input({ founderReactions, revisedAt: '2026-12-03T12:00:00Z', now: '2026-12-03T13:00:00Z' })), 'start');
+  });
+  it('ignores a founder +1 reaction from before the proposal (clock skew)', () => {
+    const founderReactions = [{ content: '+1', createdAt: '2026-12-01T23:00:00Z' }];
+    assert.equal(nextAction(input({ founderReactions })), 'none');
   });
   it('ignores other founder reactions', () => {
     const founderReactions = [{ content: 'heart', createdAt: '2026-12-02T08:00:00Z' }, { content: '-1', createdAt: '2026-12-02T08:00:00Z' }];
@@ -112,6 +122,7 @@ describe('nextAction founder input', () => {
     assert.throws(() => nextAction(input({ now: 'nope' })));
     assert.throws(() => nextAction(input({ proposedAt: '' })));
     assert.throws(() => nextAction(input({ founderComments: [{ createdAt: 'x', body: 'ok' }] })));
+    assert.throws(() => nextAction(input({ founderReactions: [{ createdAt: 'x', content: '+1' }] })));
   });
 });
 
@@ -149,15 +160,16 @@ const comment = (login, body, at) => ({ id: nextId++, user: { login }, body, cre
 const reaction = (login, content, at) => ({ id: nextId++, user: { login }, content, created_at: at });
 
 /**
- * @param {{issue?: any, comments?: any[], reactions?: any[], failOn?: string}} [data]
+ * @param {{issue?: any, comments?: any[], reactions?: any[], commentReactions?: Record<number, any>, commentReactionsFail?: boolean, failOn?: string}} [data]
  * @param {Record<string, string>} [env]
  * @param {string} [now]
+ * @param {string} [repo]
  */
-function deps(data = {}, env = {}, now = '2026-12-02T10:00:00Z') {
+function deps(data = {}, env = {}, now = '2026-12-02T10:00:00Z', repo = 'o/r') {
   const calls = /** @type {string[]} */ ([]);
   return {
     calls,
-    remote: () => 'o/r',
+    remote: () => repo,
     env,
     now: () => now,
     /** @param {string} endpoint */
@@ -165,9 +177,15 @@ function deps(data = {}, env = {}, now = '2026-12-02T10:00:00Z') {
       calls.push(endpoint);
       const path = endpoint.split('?')[0];
       if (data.failOn && path.endsWith(data.failOn)) throw new Error('boom');
-      if (path === 'repos/o/r/issues/12') return data.issue ?? ISSUE;
-      if (path === 'repos/o/r/issues/12/comments') return data.comments ?? [];
-      if (path === 'repos/o/r/issues/12/reactions') return data.reactions ?? [];
+      const base = `repos/${repo}/issues`;
+      if (path === `${base}/12`) return data.issue ?? ISSUE;
+      if (path === `${base}/12/comments`) return data.comments ?? [];
+      if (path === `${base}/12/reactions`) return data.reactions ?? [];
+      const m = new RegExp(`^${base}/comments/(\\d+)/reactions$`).exec(path);
+      if (m) {
+        if (data.commentReactionsFail) throw new Error('boom');
+        return data.commentReactions?.[Number(m[1])] ?? [];
+      }
       throw new Error(`unexpected endpoint ${endpoint}`);
     },
   };
@@ -254,10 +272,76 @@ describe('milestone-state CLI', () => {
     const r = await run(['12'], deps({ comments: [fake] }, {}, '2026-12-07T10:00:00Z'));
     assert.equal(r.stdout, 'revise\n');
   });
-  it('derives started from a bot marker comment', async () => {
+  it('prints close when the started marker exists but the proposal is still open', async () => {
     const started = comment(BOT, '<!-- milestone: started -->\nGestartet.', '2026-12-08T23:35:00Z');
     const r = await run(['12'], deps({ comments: [started] }, {}, '2026-12-09T10:00:00Z'));
+    assert.equal(r.stdout, 'close\n');
+    const held = await run(['12'], deps({ comments: [started], issue: { ...ISSUE, labels: [{ name: 'milestone-proposal' }, { name: 'on-hold' }] } }));
+    assert.equal(held.stdout, 'close\n');
+  });
+  it('is none when the started marker exists and the proposal is closed', async () => {
+    const started = comment(BOT, '<!-- milestone: started -->\nGestartet.', '2026-12-08T23:35:00Z');
+    const r = await run(['12'], deps({ comments: [started], issue: { ...ISSUE, state: 'closed' } }, {}, '2026-12-09T10:00:00Z'));
     assert.equal(r.stdout, 'none\n');
+  });
+  it('does not close on a started marker written by the founder', async () => {
+    const fake = comment(FOUNDER, '<!-- milestone: started -->', '2026-12-02T08:00:00Z');
+    const r = await run(['12'], deps({ comments: [fake] }));
+    assert.equal(r.stdout, 'revise\n');
+  });
+  it('Review Focus 5: correction, revision, old +1 → none; new +1 on the revision → start', async () => {
+    const oldPlus = reaction(FOUNDER, '+1', '2026-12-02T08:00:00Z');
+    const correction = comment(FOUNDER, 'Bitte ohne Export', '2026-12-03T08:00:00Z');
+    const revision = comment(BOT, '<!-- revised-at: 2026-12-03T12:00:00Z -->\nOhne Export.', '2026-12-03T12:00:00Z');
+    const before = await run(['12'], deps({ comments: [correction], reactions: [oldPlus] }, {}, '2026-12-03T09:00:00Z'));
+    assert.equal(before.stdout, 'revise\n');
+    const after = await run(['12'], deps({ comments: [correction, revision], reactions: [oldPlus] }, {}, '2026-12-03T13:00:00Z'));
+    assert.equal(after.stdout, 'none\n');
+    const onRevision = await run(['12'], deps({
+      comments: [correction, revision], reactions: [oldPlus],
+      commentReactions: { [revision.id]: [reaction(FOUNDER, '+1', '2026-12-03T14:00:00Z')] },
+    }, {}, '2026-12-03T15:00:00Z'));
+    assert.equal(onRevision.stdout, 'start\n');
+    const onIssue = await run(['12'], deps({
+      comments: [correction, revision], reactions: [oldPlus, reaction(FOUNDER, '+1', '2026-12-03T14:00:00Z')],
+    }, {}, '2026-12-03T15:00:00Z'));
+    assert.equal(onIssue.stdout, 'start\n');
+  });
+  it('reads reactions only on the newest bot revision comment', async () => {
+    const older = comment(BOT, '<!-- revised-at: a -->\nA', '2026-12-03T12:00:00Z');
+    const newer = comment(BOT, '<!-- revised-at: b -->\nB', '2026-12-04T12:00:00Z');
+    const d = deps({ comments: [older, newer], commentReactions: { [newer.id]: [] } }, {}, '2026-12-05T12:00:00Z');
+    const r = await run(['12'], d);
+    assert.equal(r.stdout, 'none\n');
+    assert.deepEqual(d.calls.filter((c) => c.includes('issues/comments/')).map((c) => c.split('?')[0]), [`repos/o/r/issues/comments/${newer.id}/reactions`]);
+  });
+  it('reads no comment reactions without a revision', async () => {
+    const d = deps();
+    await run(['12'], d);
+    assert.ok(!d.calls.some((c) => c.includes('issues/comments/')));
+  });
+  it('never counts bot or stranger +1 reactions on the revision comment', async () => {
+    const revision = comment(BOT, '<!-- revised-at: x -->\nNeu.', '2026-12-03T12:00:00Z');
+    const r = await run(['12'], deps({
+      comments: [revision],
+      commentReactions: { [revision.id]: [reaction(BOT, '+1', '2026-12-03T13:00:00Z'), reaction('mallory', '+1', '2026-12-03T13:00:00Z')] },
+    }, {}, '2026-12-03T14:00:00Z'));
+    assert.equal(r.stdout, 'none\n');
+  });
+  it('fails closed when the revision comment reactions cannot be read, also on page 2', async () => {
+    const revision = comment(BOT, '<!-- revised-at: x -->\nNeu.', '2026-12-03T12:00:00Z');
+    const failing = await run(['12'], deps({ comments: [revision], commentReactionsFail: true }, {}, '2026-12-03T14:00:00Z'));
+    assert.deepEqual([failing.code, failing.stdout], [1, '']);
+    const page1 = Array.from({ length: 100 }, () => reaction(BOT, 'heart', '2026-12-03T13:00:00Z'));
+    const d = deps({ comments: [revision] }, {}, '2026-12-03T14:00:00Z');
+    const r = await main(['12'], {
+      ...d,
+      ghJson: (/** @type {string} */ e) => {
+        if (e.includes('issues/comments/')) { if (e.includes('page=1')) return page1; throw new Error('page 2 failed'); }
+        return d.ghJson(e);
+      },
+    });
+    assert.deepEqual([r.code, r.stdout], [1, '']);
   });
   it('holds with on-hold', async () => {
     const r = await run(['12'], deps({ issue: { ...ISSUE, labels: [{ name: 'milestone-proposal' }, { name: 'on-hold' }] } }, {}, '2026-12-10T23:30:00Z'));
@@ -267,12 +351,23 @@ describe('milestone-state CLI', () => {
     const r = await run(['12'], deps({ issue: { ...ISSUE, state: 'closed' } }, {}, '2026-12-10T23:30:00Z'));
     assert.equal(r.stdout, 'none\n');
   });
-  it('honours HARNESS_PROPOSAL_DAYS', async () => {
-    const r = await run(['12'], deps({}, { HARNESS_PROPOSAL_DAYS: '0.1,0.2' }, '2026-12-02T04:30:00Z'));
-    assert.equal(r.stdout, 'start\n');
+  it('honours HARNESS_PROPOSAL_DAYS in the sandbox repo (case-insensitive)', async () => {
+    for (const repo of ['nordbriselabs/harness-sandbox', 'NordbriseLabs/Harness-Sandbox']) {
+      const r = await run(['12'], deps({}, { HARNESS_PROPOSAL_DAYS: '0.1,0.2' }, '2026-12-02T04:30:00Z', repo));
+      assert.equal(r.stdout, 'start\n', repo);
+    }
   });
-  it('exits 2 on an invalid HARNESS_PROPOSAL_DAYS', async () => {
-    const d = deps({}, { HARNESS_PROPOSAL_DAYS: '7,5' });
+  it('exits 2 when HARNESS_PROPOSAL_DAYS is set outside the sandbox', async () => {
+    for (const repo of ['o/r', 'nordbriselabs/heimro', 'evil/harness-sandbox', 'nordbriselabs/harness-sandbox-2']) {
+      const d = deps({}, { HARNESS_PROPOSAL_DAYS: '0.1,0.2' }, '2026-12-02T04:30:00Z', repo);
+      const r = await run(['12'], d);
+      assert.deepEqual([r.code, r.stdout], [2, ''], repo);
+      assert.match(r.stderr, /HARNESS_PROPOSAL_DAYS is only allowed in the sandbox/);
+      assert.equal(d.calls.length, 0);
+    }
+  });
+  it('exits 2 on an invalid HARNESS_PROPOSAL_DAYS in the sandbox', async () => {
+    const d = deps({}, { HARNESS_PROPOSAL_DAYS: '7,5' }, undefined, 'nordbriselabs/harness-sandbox');
     const r = await run(['12'], d);
     assert.equal(r.code, 2);
     assert.equal(r.stdout, '');
@@ -319,6 +414,8 @@ describe('milestone-state CLI', () => {
       { comments: [{ id: 1, user: { login: FOUNDER }, body: 'x', created_at: 5 }] },
       { comments: [{ id: 1, user: { login: BOT }, body: 7, created_at: '2026-12-02T08:00:00Z' }] },
       { reactions: [{ id: 1, user: { login: FOUNDER }, content: 1, created_at: '2026-12-02T08:00:00Z' }] },
+      { reactions: [{ id: 1, user: { login: FOUNDER }, content: '+1', created_at: null }] },
+      { comments: [{ id: 'x', user: { login: BOT }, body: '<!-- revised-at: x -->', created_at: '2026-12-02T08:00:00Z' }] },
       { comments: {} },
     ]) {
       const r = await run(['12'], deps(data));

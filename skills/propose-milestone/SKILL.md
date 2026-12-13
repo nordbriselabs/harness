@@ -12,7 +12,7 @@ this skill; the next run picks up from the markers below.
 **Pushes.** Only with the `PushNotification` tool and only at these four moments, with
 exactly these texts and nothing added (no titles, no user data):
 proposal "Neuer Milestone-Vorschlag", reminder "Startet in 2 Tagen", start "Gestartet",
-final report "Milestone abgeschlossen".
+final report "Milestone abgeschlossen". The reminder text assumes the production days (5 and 7).
 
 **Writes.** Body text always goes through a file in `/tmp/`, written with the Write tool.
 For `gh api` writes spell owner and repo out (`<o>/<r>`); get them once with
@@ -31,8 +31,10 @@ Marker comments start with their marker as the first line, then one German sente
 For each open milestone with `open_issues` 0 and `closed_issues` > 0:
 
 1. Its proposal is the issue from
-   `gh-read.mjs issues --label milestone-proposal --state closed` whose title equals the
-   milestone title. Read `gh-read.mjs comments <p>`. If a bot comment starts with
+   `gh-read.mjs issues --label milestone-proposal --state closed` by `nordbrise-agent` whose
+   title equals the milestone title. No such issue (a milestone from before the harness or
+   made by the founder): leave the milestone alone, never report on it or close it, and
+   name it once in your report. Read `gh-read.mjs comments <p>`. If a bot comment starts with
    `<!-- milestone: final-report -->`, skip to item 4 (never report twice).
 2. Collect, starting from the `created_at` of the bot comment starting with
    `<!-- milestone: started -->` (call it `<since>`):
@@ -54,6 +56,7 @@ For the open proposal `<p>` (if several, the oldest), run
 for the report, do nothing else for it. Then:
 
 - `none` or `hold`: nothing.
+- `close`: a start that did not finish; the milestone exists. `gh issue close <p>`, no push.
 - `remind`: comment with first line `<!-- milestone: reminded -->` and the sentence that the
   milestone starts in 2 days unless the founder objects. Push "Startet in 2 Tagen".
 - `revise`: dispatch `planner` with the issue number to revise the proposal. It posts the
@@ -86,11 +89,11 @@ The milestone title is the proposal issue's title.
 ## Step 5: New proposal
 
 Only if no proposal is open and either no milestone is open or the running milestone has
-`closed_issues` ≥ 70 % of `open_issues + closed_issues`: dispatch `planner` to write the next proposal from
+`open_issues + closed_issues` > 0 and `closed_issues` ≥ 70 % of that sum: dispatch `planner` to write the next proposal from
 `LEITLINIE.md`, the `idea` issues and the last final report. When it reports the new issue
 number, push "Neuer Milestone-Vorschlag".
 
 ## Report
 
-Return to the orchestrator in German: final reports posted, milestones closed, the proposal
+Return to the orchestrator in German: final reports posted, milestones closed, milestones left alone (no bot proposal), the proposal
 number with its action, issues created, the new proposal number, failures and guard blocks.

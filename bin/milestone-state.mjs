@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // @ts-check
 // Deadline logic for a milestone proposal. Run from the project root:
-//   milestone-state.mjs <issue-number>  prints one of none|remind|start|revise|hold (exit 0)
+//   milestone-state.mjs <issue-number>  prints one of none|remind|start|revise|hold|close (exit 0)
+//   close: the started marker exists but the proposal is still open (a start that did not finish)
 //   exit 1: read failed or the issue is not an open-or-closed bot milestone proposal (empty stdout)
-//   exit 2: usage error or invalid HARNESS_PROPOSAL_DAYS (remind,start in days; sandbox only)
+//   exit 2: usage error, invalid HARNESS_PROPOSAL_DAYS (remind,start in days), or that variable set
+//           in any repo but the sandbox
 // Reads only through the gh-read helpers and their author filter. Writes nothing.
-// Founder input counts only from the founder; bot text is only used for its markers:
+// Founder input counts only from the founder and only after revisedAt ?? proposedAt: comments, +1
+// on the issue, and +1 on the newest revision comment. Bot text is only used for its markers:
 //   `<!-- revised-at: … -->` (revisedAt = created_at of the newest one, never the text inside),
 //   `<!-- milestone: reminded -->` (counts only after revisedAt ?? proposedAt),
 //   `<!-- milestone: started -->`.
@@ -21,6 +24,7 @@ const REVISED = '<!-- revised-at: ';
 const REMINDED = '<!-- milestone: reminded -->';
 const STARTED = '<!-- milestone: started -->';
 const APPROVALS = new Set(['ok', 'passt', 'ja', '👍']);
+const SANDBOX = 'nordbriselabs/harness-sandbox';
 const USAGE = 'usage: milestone-state.mjs <issue-number>   (HARNESS_PROPOSAL_DAYS=remind,start optional)';
 
 /** @param {string} a @param {string} b */
@@ -55,17 +59,21 @@ export function nextAction(p) {
   const days = p.days ?? DEFAULT_DAYS;
   const nowMs = ms('now', p.now);
   const baseMs = p.revisedAt === null ? ms('proposedAt', p.proposedAt) : ms('revisedAt', p.revisedAt);
-  ms('proposedAt', p.proposedAt);
+  ms('proposedAt', p.proposedAt); // validation only: a broken proposedAt throws even when revisedAt is set
   const comments = p.founderComments
     .map((c) => ({ at: ms('comment createdAt', c.createdAt), body: c.body }))
     .filter((c) => c.at > baseMs)
     .sort((a, b) => a.at - b.at);
+  // Consent is fresh only: a +1 from before the latest proposal state does not approve the revision.
+  const freshPlus = p.founderReactions
+    .filter((r) => ms('reaction createdAt', r.createdAt) > baseMs)
+    .some((r) => r.content === '+1');
   if (p.started) return 'none';
   if (p.labels.some((l) => same(l, 'on-hold'))) return 'hold';
   // The founder's newest word since the last proposal state decides; a correction beats an older 👍.
   const newest = comments.at(-1);
   if (newest) return isApproval(newest.body) ? 'start' : 'revise';
-  if (p.founderReactions.some((r) => r.content === '+1')) return 'start';
+  if (freshPlus) return 'start';
   const elapsed = nowMs - baseMs;
   if (elapsed >= days.start * DAY_MS) return 'start';
   if (elapsed >= days.remind * DAY_MS && !p.reminded) return 'remind';
@@ -86,11 +94,19 @@ export function parseDays(value) {
   return { remind, start };
 }
 
-/** @param {any} c @returns {{login: string, body: string, at: string}} */
+/** @param {any} c @returns {{id: number, login: string, body: string, at: string}} */
 function commentFields(c) {
   if (!isObject(c) || typeof c.user?.login !== 'string' || typeof c.created_at !== 'string') throw new Error('unexpected comment entry');
-  if (c.body !== null && typeof c.body !== 'string') throw new Error('unexpected comment entry');
-  return { login: c.user.login, body: c.body ?? '', at: c.created_at };
+  if ((c.body !== null && typeof c.body !== 'string') || !Number.isInteger(c.id)) throw new Error('unexpected comment entry');
+  return { id: c.id, login: c.user.login, body: c.body ?? '', at: c.created_at };
+}
+
+/** @param {any} r @returns {{login: string, content: string, createdAt: string}} */
+function reactionFields(r) {
+  if (!isObject(r) || typeof r.user?.login !== 'string' || typeof r.content !== 'string' || typeof r.created_at !== 'string') {
+    throw new Error('unexpected reaction entry');
+  }
+  return { login: r.user.login, content: r.content, createdAt: r.created_at };
 }
 
 /**
@@ -106,17 +122,26 @@ async function actionFor(base, n, read, now, days) {
   if (typeof issue.created_at !== 'string' || typeof issue.state !== 'string') throw new Error('unexpected issue response');
 
   const comments = filterItems(await fetchAll(`${base}/issues/${n}/comments`, { ghJson: read }), 'comments').map(commentFields);
-  const reactions = filterItems(await fetchAll(`${base}/issues/${n}/reactions`, { ghJson: read }), 'reactions').map((r) => {
-    if (typeof r.content !== 'string' || typeof r.created_at !== 'string') throw new Error('unexpected reaction entry');
-    return { login: /** @type {string} */ (r.user.login), content: r.content, createdAt: r.created_at };
-  });
-  if (issue.state !== 'open') return 'none';
+  const reactions = filterItems(await fetchAll(`${base}/issues/${n}/reactions`, { ghJson: read }), 'reactions').map(reactionFields);
 
   const bot = comments.filter((c) => same(c.login, BOT));
-  let revisedAt = null;
+  /** @type {{id: number, login: string, body: string, at: string} | null} */
+  let revision = null;
   for (const c of bot) {
-    if (c.body.startsWith(REVISED) && (revisedAt === null || ms('comment', c.at) > ms('comment', revisedAt))) revisedAt = c.at;
+    if (!c.body.startsWith(REVISED)) continue;
+    const t = ms('comment', c.at);
+    if (revision === null || t > ms('comment', revision.at) || (t === ms('comment', revision.at) && c.id > revision.id)) revision = c;
   }
+  if (revision) {
+    // The founder may approve the revision by reacting on the revision comment itself (gh-read comment-reactions).
+    const onRevision = await fetchAll(`${base}/issues/comments/${revision.id}/reactions`, { ghJson: read });
+    reactions.push(...filterItems(onRevision, 'comment-reactions').map(reactionFields));
+  }
+  const started = bot.some((c) => c.body.startsWith(STARTED));
+  if (issue.state !== 'open') return 'none';
+  if (started) return 'close';
+
+  const revisedAt = revision?.at ?? null;
   const baseMs = ms('proposal time', revisedAt ?? issue.created_at);
   return nextAction({
     proposedAt: issue.created_at,
@@ -126,7 +151,7 @@ async function actionFor(base, n, read, now, days) {
     founderComments: comments.filter((c) => same(c.login, FOUNDER)).map((c) => ({ createdAt: c.at, body: c.body })),
     founderReactions: reactions.filter((r) => same(r.login, FOUNDER)).map(({ content, createdAt }) => ({ content, createdAt })),
     reminded: bot.some((c) => c.body.startsWith(REMINDED) && ms('comment', c.at) > baseMs),
-    started: bot.some((c) => c.body.startsWith(STARTED)),
+    started,
     days,
   });
 }
@@ -140,10 +165,13 @@ async function actionFor(base, n, read, now, days) {
 export async function main(argv, deps = {}) {
   const env = deps.env ?? process.env;
   if (argv.length !== 1 || !/^[1-9]\d*$/.test(argv[0])) return { code: 2, stdout: '', stderr: `${USAGE}\n` };
-  const days = parseDays(env.HARNESS_PROPOSAL_DAYS);
-  if (!days) return { code: 2, stdout: '', stderr: `milestone-state: invalid HARNESS_PROPOSAL_DAYS (expected remind,start with 0 < remind < start)\n` };
   const repo = (deps.remote ?? originRepo)();
   if (!repo) return { code: 1, stdout: '', stderr: 'milestone-state: cannot determine repo from git remote origin\n' };
+  if (env.HARNESS_PROPOSAL_DAYS !== undefined && !same(repo, SANDBOX)) {
+    return { code: 2, stdout: '', stderr: 'milestone-state: HARNESS_PROPOSAL_DAYS is only allowed in the sandbox\n' };
+  }
+  const days = parseDays(env.HARNESS_PROPOSAL_DAYS);
+  if (!days) return { code: 2, stdout: '', stderr: `milestone-state: invalid HARNESS_PROPOSAL_DAYS (expected remind,start with 0 < remind < start)\n` };
   try {
     const now = (deps.now ?? (() => new Date().toISOString()))();
     const action = await actionFor(`repos/${repo}`, Number(argv[0]), deps.ghJson ?? ghJson, now, days);

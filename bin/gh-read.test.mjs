@@ -32,7 +32,7 @@ describe('filterItems', () => {
     }
   });
   it('removes dependabot outside pulls', () => {
-    for (const kind of ['issues', 'issue', 'comments', 'reviews', 'review-comments', 'reactions']) {
+    for (const kind of ['issues', 'issue', 'comments', 'reviews', 'review-comments', 'reactions', 'comment-reactions']) {
       assert.equal(filterItems([item('dependabot[bot]')], kind).length, 0, kind);
     }
   });
@@ -48,6 +48,17 @@ describe('filterItems', () => {
     assert.deepEqual(o.head, { sha: 's', ref: 'r' });
     assert.deepEqual(o.milestone, { number: 3 });
     assert.deepEqual(o.user, { login: 'Waschndolos' });
+  });
+  it('projects comment reactions like reactions, filtered to allowed authors', () => {
+    const out = filterItems([{ id: 9, content: '+1', user: { login: 'nordbrise-agent', id: 5 }, created_at: 'c' }, { content: '+1', user: { login: 'x' } }], 'comment-reactions');
+    assert.deepEqual(out, [{ content: '+1', user: { login: 'nordbrise-agent' }, created_at: 'c' }]);
+    assert.throws(() => filterItems([{ content: 3, user: { login: 'Waschndolos' } }], 'comment-reactions'), /unexpected type/);
+  });
+  it('gives comments their integer id and fails on a missing one', () => {
+    const [c] = filterItems([{ ...item('Waschndolos'), id: 77 }], 'comments');
+    assert.equal(c.id, 77);
+    assert.throws(() => filterItems([{ ...item('Waschndolos'), id: '77' }], 'comments'), /unexpected type for id/);
+    assert.equal(filterItems([{ ...item('Waschndolos'), id: 1 }], 'issues')[0].id, undefined);
   });
   it('projects reactions to content, user and created_at', () => {
     const out = filterItems([{ id: 9, content: '+1', user: { login: 'Waschndolos', id: 5 }, created_at: 'c' }, { content: '+1', user: { login: 'x' } }], 'reactions');
@@ -72,7 +83,7 @@ describe('queued (auto-merge / merge queue state) on pulls', () => {
   });
   it('is not added outside pulls', () => {
     for (const kind of ['issue', 'issues', 'comments', 'reviews', 'review-comments']) {
-      assert.ok(!('queued' in filterItems([pr({ auto_merge: {} })], kind)[0]), kind);
+      assert.ok(!('queued' in filterItems([pr({ auto_merge: {}, id: 1 })], kind)[0]), kind);
     }
   });
 });
@@ -155,7 +166,7 @@ describe('main', () => {
     assert.match(r.calls[0], /^repos\/o\/r\/issues\?state=all&labels=bug&milestone=4&per_page=100&page=1$/);
   });
   it('maps kinds to endpoints', async () => {
-    const want = { comments: 'issues/7/comments', reviews: 'pulls/7/reviews', 'review-comments': 'pulls/7/comments', reactions: 'issues/7/reactions' };
+    const want = { comments: 'issues/7/comments', reviews: 'pulls/7/reviews', 'review-comments': 'pulls/7/comments', reactions: 'issues/7/reactions', 'comment-reactions': 'issues/comments/7/reactions' };
     for (const [k, p] of Object.entries(want)) {
       const r = await run([k, '7'], () => []);
       assert.equal(r.code, 0);
@@ -184,6 +195,10 @@ describe('main', () => {
     assert.equal(r.code, 1);
     assert.equal(r.stdout, '');
   });
+  it('comment-reactions fails closed on a page 2 failure', async () => {
+    const r = await run(['comment-reactions', '5'], (ep) => { if (ep.endsWith('page=2')) throw new Error('503'); return Array.from({ length: 100 }, () => ({ content: '+1', user: { login: 'Waschndolos' }, created_at: 'c' })); });
+    assert.deepEqual([r.code, r.stdout], [1, '']);
+  });
   it('page 2 failure exits 1 without stdout', async () => {
     const r = await run(['comments', '5'], (ep) => { if (ep.endsWith('page=2')) throw new Error('503'); return Array.from({ length: 100 }, () => item('Waschndolos')); });
     assert.equal(r.code, 1);
@@ -191,7 +206,7 @@ describe('main', () => {
     assert.match(r.stderr, /503/);
   });
   it('unknown kind, bad or missing number, stray args exit 2 with usage', async () => {
-    for (const argv of [[], ['nope'], ['issue'], ['issue', 'abc'], ['issue', '0'], ['issue', '-1'], ['comments', '1.5'], ['issue', '1', '2'], ['pulls', 'x'], ['issues', '--bogus'], ['issues', '--label'], ['issue', '1', '--label', 'x'], ['issues', '--milestone', 'x']]) {
+    for (const argv of [[], ['nope'], ['issue'], ['issue', 'abc'], ['issue', '0'], ['issue', '-1'], ['comments', '1.5'], ['issue', '1', '2'], ['pulls', 'x'], ['issues', '--bogus'], ['issues', '--label'], ['issue', '1', '--label', 'x'], ['issues', '--milestone', 'x'], ['comment-reactions'], ['comment-reactions', 'x']]) {
       const r = await run(argv, () => []);
       assert.equal(r.code, 2, argv.join(' '));
       assert.equal(r.stdout, '');
