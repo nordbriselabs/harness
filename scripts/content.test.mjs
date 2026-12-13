@@ -93,3 +93,20 @@ test('the milestone proposal does not carry a Getroffene Annahmen section', () =
 test('regeln.md writes the harness label as from:<repo>', () => {
   assert.ok(!read('regeln.md').includes('from:<project>'));
 });
+
+test('skills/orchestrate/SKILL.md has frontmatter name: orchestrate and a description', () => {
+  const fm = frontmatter(read('skills/orchestrate/SKILL.md'));
+  assert.ok(fm, 'no frontmatter');
+  assert.equal(fm.fields.name, 'orchestrate');
+  assert.ok(fm.fields.description && fm.fields.description.length > 20, 'description missing or too short');
+});
+
+test('skills/orchestrate/SKILL.md names the guard selftest, the run lock, sync and enqueue', () => {
+  const text = read('skills/orchestrate/SKILL.md');
+  for (const s of ['GUARD_SELFTEST', 'run-lock.mjs acquire', 'run-lock.mjs release', 'sync.mjs', 'enqueue.mjs']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  assert.ok(!text.includes('merge-ready'), 'mentions merge-ready');
+  assert.ok(!text.includes('CLAUDE_PLUGIN_ROOT'), 'mentions CLAUDE_PLUGIN_ROOT');
+  assert.doesNotMatch(text, /harness:[\w-]/, 'uses a harness: prefix');
+});
