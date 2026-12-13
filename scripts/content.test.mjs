@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkProjectClaudeMd } from './check-size.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
@@ -142,4 +143,52 @@ test('skills/propose-milestone/SKILL.md names the state tool, the revision marke
   assert.ok(!text.includes('CLAUDE_PLUGIN_ROOT'), 'mentions CLAUDE_PLUGIN_ROOT');
   assert.ok(!text.includes('run-lock.mjs'), 'must not touch the run lock');
   assert.doesNotMatch(text, /harness:[\w-]/, 'uses a harness: prefix');
+});
+
+test('README.md names the setup values and stays within 120 lines', () => {
+  const text = read('README.md');
+  for (const s of ['HARNESS_AUTONOMOUS=1', '/orchestrate', 'autopilot-stop', 'Triage', 'Code Owner', 'Harness-Update <sha7>']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  assert.ok(!text.includes('merge-ready'), 'mentions merge-ready');
+  assert.ok(!text.toLowerCase().includes('harness:'), 'uses a harness: prefix');
+  assert.ok(text.split('\n').length - 1 <= 120, 'README.md has more than 120 lines');
+});
+
+test('templates/project/CLAUDE.md is short and imports the vendored rules', () => {
+  assert.ok(checkProjectClaudeMd(join(root, 'templates/project/CLAUDE.md')), 'more than 80 lines');
+  const text = read('templates/project/CLAUDE.md');
+  assert.ok(text.includes('.claude/harness/regeln.md'), 'does not point to regeln.md');
+  assert.match(text, /^@\.claude\/harness\/regeln\.md$/m, 'no import line');
+  assert.ok(text.includes('<projekt>'), 'no <projekt> placeholder');
+});
+
+test('templates/project/LEITLINIE.md has the four headings', () => {
+  const text = read('templates/project/LEITLINIE.md');
+  for (const h of ['Was die App ist', 'Für wen', 'Was sie nie wird', 'Woran wir merken, dass sie fertig ist']) {
+    assert.match(text, new RegExp(`^## ${h}$`, 'm'), `missing heading: ${h}`);
+  }
+  assert.ok(text.includes('<projekt>'), 'no <projekt> placeholder');
+});
+
+test('templates/project/ci.yml calls guardrails on pull_request and merge_group only', () => {
+  const text = read('templates/project/ci.yml');
+  assert.ok(text.includes('nordbriselabs/harness/.github/workflows/guardrails.yml@main'), 'does not call guardrails.yml@main');
+  assert.ok(!text.includes('pull_request_target'), 'mentions pull_request_target');
+  assert.match(text, /^ {2}pull_request:$/m, 'no pull_request trigger');
+  assert.match(text, /^ {2}merge_group:$/m, 'no merge_group trigger');
+});
+
+test('templates/project/CODEOWNERS owns only rule paths', () => {
+  const rules = read('templates/project/CODEOWNERS').split('\n').filter((l) => l.trim() && !l.startsWith('#'));
+  assert.ok(rules.length > 0, 'no rules');
+  for (const l of rules) {
+    const [pattern, owner, ...rest] = l.trim().split(/\s+/);
+    assert.equal(owner, '@Waschndolos', l);
+    assert.equal(rest.length, 0, l);
+    assert.notEqual(pattern, '*', 'catch-all pattern would make every bot PR wait for the founder');
+  }
+  for (const p of ['CLAUDE.md', 'LEITLINIE.md', '.claude/', '.github/', 'CODEOWNERS']) {
+    assert.ok(rules.some((l) => l.startsWith(`${p} `)), `missing: ${p}`);
+  }
 });
