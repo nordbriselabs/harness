@@ -21,23 +21,50 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** @param {string} a @param {string} b */
 const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
 
+/** @param {string} field @param {any} v */
+function strOrNull(field, v) {
+  if (v !== undefined && v !== null && typeof v !== 'string') throw new Error(`unexpected type for ${field}`);
+  return v;
+}
+
+/** @param {any} labels */
+function projectLabels(labels) {
+  if (labels === undefined) return undefined;
+  if (!Array.isArray(labels)) throw new Error('unexpected type for labels');
+  return labels.map((/** @type {any} */ l) => {
+    if (typeof l === 'string') return l;
+    if (isObject(l) && typeof l.name === 'string') return l.name;
+    throw new Error('unexpected type for label name');
+  });
+}
+
 /** @param {any} item @param {string} kind */
 function project(item, kind) {
   const user = { login: item.user.login };
-  if (kind === 'reactions') return { content: item.content, user, created_at: item.created_at };
+  if (kind === 'reactions') {
+    return { content: strOrNull('content', item.content), user, created_at: strOrNull('created_at', item.created_at) };
+  }
+  if (item.number !== undefined && !Number.isInteger(item.number)) throw new Error('unexpected type for number');
   const out = {
     number: item.number,
-    title: item.title,
-    body: item.body,
+    title: strOrNull('title', item.title),
+    body: strOrNull('body', item.body),
     user,
-    labels: Array.isArray(item.labels) ? item.labels.map((/** @type {any} */ l) => (typeof l === 'string' ? l : l?.name)) : item.labels,
-    state: item.state,
-    created_at: item.created_at,
-    updated_at: item.updated_at,
-    html_url: item.html_url,
+    labels: projectLabels(item.labels),
+    state: strOrNull('state', item.state),
+    created_at: strOrNull('created_at', item.created_at),
+    updated_at: strOrNull('updated_at', item.updated_at),
+    html_url: strOrNull('html_url', item.html_url),
   };
-  if (isObject(item.head)) out.head = { sha: item.head.sha, ref: item.head.ref };
-  if (item.milestone !== undefined) out.milestone = isObject(item.milestone) ? { number: item.milestone.number } : null;
+  if (item.head !== undefined) {
+    if (!isObject(item.head) || typeof item.head.sha !== 'string' || typeof item.head.ref !== 'string') throw new Error('unexpected type for head');
+    out.head = { sha: item.head.sha, ref: item.head.ref };
+  }
+  if (item.milestone !== undefined) {
+    if (item.milestone === null) out.milestone = null;
+    else if (isObject(item.milestone) && Number.isInteger(item.milestone.number)) out.milestone = { number: item.milestone.number };
+    else throw new Error('unexpected type for milestone');
+  }
   return out;
 }
 
@@ -86,7 +113,19 @@ export function parseRemote(url) {
 
 /** @param {string} endpoint */
 function ghJson(endpoint) {
-  return JSON.parse(execFileSync('gh', ['api', endpoint], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
+  // Never surface response content: only the endpoint and exit status leave this function.
+  let raw;
+  try {
+    raw = execFileSync('gh', ['api', endpoint], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (err) {
+    const status = /** @type {any} */ (err)?.status;
+    throw new Error(`gh api ${endpoint} failed (exit ${typeof status === 'number' ? status : 'unknown'})`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`invalid JSON from ${endpoint}`);
+  }
 }
 
 function originRepo() {
