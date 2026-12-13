@@ -33,18 +33,66 @@ const ADDED_LINE_RULES = [
   { files: JS_FILE, pattern: /@ts-(ignore|nocheck)/, rule: '@ts-ignore / @ts-nocheck' },
 ];
 
-/** @param {string} text @returns {{status: string, path: string, oldPath?: string}[]} */
+/**
+ * Parses `git diff --name-status -z` output: NUL-separated, never quoted. Rename and copy
+ * rows carry two paths.
+ * @param {string} text @returns {{status: string, path: string, oldPath?: string}[]}
+ */
 export function parseNameStatus(text) {
-  return text
-    .split('\n')
-    .filter(Boolean)
-    .map((row) => {
-      const [status, a, b] = row.split('\t');
-      return b === undefined ? { status, path: a } : { status, oldPath: a, path: b };
-    });
+  const parts = text.split('\0');
+  if (parts.at(-1) === '') parts.pop();
+  const changes = [];
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++];
+    if (!/^[A-Z]/.test(status)) throw new Error('guardrails: unparsable name-status output');
+    if (status[0] === 'R' || status[0] === 'C') {
+      const oldPath = parts[i++];
+      const path = parts[i++];
+      if (oldPath === undefined || path === undefined) throw new Error('guardrails: truncated name-status output');
+      changes.push({ status, oldPath, path });
+    } else {
+      const path = parts[i++];
+      if (path === undefined) throw new Error('guardrails: truncated name-status output');
+      changes.push({ status, path });
+    }
+  }
+  return changes;
 }
 
-/** Added lines of a unified diff, only from hunks (never from `+++` headers). */
+/** Decodes a C-style quoted git path (`"b/a\\tb"`, octal escapes are UTF-8 bytes). */
+function unquoteGitPath(quoted) {
+  const bytes = [];
+  const body = quoted.slice(1, -1);
+  const simple = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, '\\': 92 };
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch));
+      continue;
+    }
+    const next = body[++i];
+    if (/[0-7]/.test(next)) {
+      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      i += 2;
+    } else if (next in simple) {
+      bytes.push(simple[next]);
+    } else {
+      throw new Error('guardrails: unparsable quoted path in diff header');
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/** File name of a `+++ ` header: strips the trailing tab git adds after names with spaces. */
+function headerFile(rest) {
+  const name = rest.replace(/\t$/, ''); // a literal tab inside a name would be quoted
+  if (name === '/dev/null') return '';
+  const path = name.startsWith('"') ? unquoteGitPath(name) : name;
+  if (!path.startsWith('b/')) throw new Error('guardrails: unparsable +++ header in diff');
+  return path.slice(2);
+}
+
+/** Added lines of a unified diff, only from hunks (never from `+++` headers). Fails closed. */
 export function parseAddedLines(diff) {
   const lines = [];
   let file = '';
@@ -53,8 +101,10 @@ export function parseAddedLines(diff) {
     if (row.startsWith('diff --git ')) {
       file = '';
       inHunk = false;
+    } else if (!inHunk && row.startsWith('Binary files ')) {
+      throw new Error('guardrails: diff contains a binary file marker, added lines are hidden');
     } else if (!inHunk && row.startsWith('+++ ')) {
-      file = row.slice(4).replace(/^b\//, '');
+      file = headerFile(row.slice(4));
     } else if (row.startsWith('@@')) {
       inHunk = true;
     } else if (inHunk && row.startsWith('+')) {
@@ -105,9 +155,9 @@ export function checkDiff({ base, migrationsPath }, deps) {
 const git = (args) =>
   execFileSync('git', ['-c', 'core.quotepath=false', ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 
-const gitDeps = {
-  nameStatus: (base) => git(['diff', '--name-status', '-M', `${base}...HEAD`]),
-  diff: (base) => git(['diff', '-U0', '--no-color', '-M', `${base}...HEAD`]),
+export const gitDeps = {
+  nameStatus: (base) => git(['diff', '--name-status', '-z', '--no-textconv', '--no-ext-diff', '-M', `${base}...HEAD`]),
+  diff: (base) => git(['diff', '--text', '--no-textconv', '--no-ext-diff', '-U0', '--no-color', '-M', `${base}...HEAD`]),
   exists: existsSync,
   claudeMdOk: checkProjectClaudeMd,
 };

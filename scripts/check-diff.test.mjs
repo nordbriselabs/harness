@@ -1,18 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   checkDiff,
   parseNameStatus,
   parseAddedLines,
   touchesRulePaths,
+  gitDeps,
 } from './check-diff.mjs';
 
 const MIG = 'server/internal/db/migrations/';
 
+// Fixtures are written as readable tab rows; git emits them NUL-separated (-z).
+const toZ = (rows) => rows.split('\n').filter(Boolean).map((r) => r.replaceAll('\t', '\0')).join('\0') + (rows ? '\0' : '');
+
 function run({ names = '', diff = '', exists = () => false, claudeMdOk = () => true, migrationsPath } = {}) {
   return checkDiff(
     { base: 'BASE', migrationsPath },
-    { nameStatus: () => names, diff: () => diff, exists, claudeMdOk },
+    { nameStatus: () => toZ(names), diff: () => diff, exists, claudeMdOk },
   );
 }
 
@@ -21,7 +30,7 @@ function added(file, ...lines) {
 }
 
 test('parseNameStatus handles plain and rename rows', () => {
-  assert.deepEqual(parseNameStatus('M\ta.go\nR100\told.go\tnew.go\n'), [
+  assert.deepEqual(parseNameStatus(toZ('M\ta.go\nR100\told.go\tnew.go\n')), [
     { status: 'M', path: 'a.go' },
     { status: 'R100', oldPath: 'old.go', path: 'new.go' },
   ]);
@@ -119,8 +128,114 @@ test('project CLAUDE.md over the limit violates; ok or deleted does not', () => 
 });
 
 test('touchesRulePaths covers new and old paths', () => {
-  assert.equal(touchesRulePaths(parseNameStatus('M\tsrc/a.ts\n')), false);
-  assert.equal(touchesRulePaths(parseNameStatus('M\t.github/workflows/x.yml\n')), true);
-  assert.equal(touchesRulePaths(parseNameStatus('R90\tCLAUDE.md\tdocs/c.md\n')), true);
+  assert.equal(touchesRulePaths(parseNameStatus(toZ('M\tsrc/a.ts\n'))), false);
+  assert.equal(touchesRulePaths(parseNameStatus(toZ('M\t.github/workflows/x.yml\n'))), true);
+  assert.equal(touchesRulePaths(parseNameStatus(toZ('R90\tCLAUDE.md\tdocs/c.md\n'))), true);
   assert.equal(touchesRulePaths([]), false);
+});
+
+test('parseAddedLines handles names with spaces (trailing tab) and quoted names', () => {
+  const hunk = '@@ -0,0 +1 @@\n+it.skip(1)\n';
+  assert.deepEqual(parseAddedLines(`diff --git a/my file.test.ts b/my file.test.ts\n+++ b/my file.test.ts\t\n${hunk}`), [
+    { file: 'my file.test.ts', line: 'it.skip(1)' },
+  ]);
+  assert.deepEqual(parseAddedLines(`diff --git x y\n+++ "b/t\\303\\244b\\"x.test.ts"\n${hunk}`), [
+    { file: 't\u00e4b"x.test.ts', line: 'it.skip(1)' },
+  ]);
+});
+
+test('parseAddedLines fails closed on unparsable headers and binary markers', () => {
+  assert.throws(() => parseAddedLines('diff --git a b\n+++ weird\n@@ -0,0 +1 @@\n+x\n'));
+  assert.throws(() => parseAddedLines('diff --git a b\nBinary files a/x and b/x differ\n'));
+});
+
+// ---- real git path ----
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'check-diff.mjs');
+const git = (cwd, ...args) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+
+/** Repo with a base commit of `baseFiles`, then a second commit of `prFiles`. */
+function repo(baseFiles, prFiles) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-diff-'));
+  const write = (files) => {
+    for (const [rel, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), content);
+    }
+  };
+  git(dir, 'init', '-q');
+  write(baseFiles);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'base');
+  const base = git(dir, 'rev-parse', 'HEAD').trim();
+  write(prFiles);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'pr');
+  return { dir, base };
+}
+
+function realCheck(baseFiles, prFiles, t) {
+  const { dir, base } = repo(baseFiles, prFiles);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    return checkDiff({ base }, gitDeps);
+  } finally {
+    process.chdir(cwd);
+  }
+}
+
+test('real git: NUL byte in a test file does not hide it.skip', (t) => {
+  const v = realCheck({ 'a.test.js': 'it("a", () => {})\n' }, { 'a.test.js': 'it.skip("a", () => {})\n\0\n' }, t);
+  assert.deepEqual(v, ['a.test.js: adds skipped test (.skip / xit)']);
+});
+
+test('real git: .gitattributes -diff does not hide @ts-ignore', (t) => {
+  const v = realCheck(
+    { 'a.ts': 'const a = 1;\n' },
+    { '.gitattributes': 'a.ts -diff\n', 'a.ts': '// @ts-ignore\nconst a: number = "x";\n' },
+    t,
+  );
+  assert.deepEqual(v, ['a.ts: adds @ts-ignore / @ts-nocheck']);
+});
+
+test('real git: file name with a space and it.skip is flagged', (t) => {
+  const v = realCheck({ 'x.txt': 'x\n' }, { 'my file.test.ts': 'it.skip("a", () => {})\n' }, t);
+  assert.deepEqual(v, ['my file.test.ts: adds skipped test (.skip / xit)']);
+});
+
+test('real git: deleted test file with a space is flagged', (t) => {
+  const { dir, base } = repo({ 'my file.test.ts': 'it("a", () => {})\n' }, { 'other.txt': 'x\n' });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, 'rm', '-q', 'my file.test.ts');
+  git(dir, 'commit', '-qm', 'rm');
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    assert.deepEqual(checkDiff({ base }, gitDeps), ['my file.test.ts: test file deleted']);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test('real git: clean change has no violations, CLI exits 0 and writes the output', (t) => {
+  const { dir, base } = repo({ 'a.ts': 'const a = 1;\n' }, { 'a.ts': 'const a = 2;\n', 'CLAUDE.md': '# x\n' });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = join(dir, '.gh-output');
+  const env = { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: out };
+  const res = execFileSync('node', [CLI], { cwd: dir, env, encoding: 'utf8' });
+  assert.match(res, /guardrails: ok/);
+  assert.equal(execFileSync('cat', [out], { encoding: 'utf8' }), 'touches-rule-paths=true\n');
+});
+
+test('real git: CLI exits 1 on a violation', (t) => {
+  const { dir, base } = repo({ 'a.test.js': 'x\n' }, { 'a.test.js': 'it.skip("a")\n' });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.throws(() => execFileSync('node', [CLI], { cwd: dir, env: { ...process.env, BASE_SHA: base }, stdio: 'pipe' }), {
+    status: 1,
+  });
 });
