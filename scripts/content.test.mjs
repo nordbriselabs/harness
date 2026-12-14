@@ -254,3 +254,29 @@ test('templates/project/CLAUDE.md asks for commands the guard allows', () => {
 test('regeln.md updates a branch with git merge --no-edit origin/main', () => {
   assert.ok(read('regeln.md').includes('`git merge --no-edit origin/main`'));
 });
+
+const PROMPT_FILES = ['regeln.md', ...AGENTS.map((n) => `agents/${n}.md`), 'skills/orchestrate/SKILL.md', 'skills/propose-milestone/SKILL.md'];
+
+test('prompts never use gh issue/pr/run porcelain, except in the sentence that says it does not work', () => {
+  for (const file of PROMPT_FILES) {
+    // Whole sentences, so a wrapped "does not work" sentence still counts as one.
+    for (const sentence of flat(read(file)).split(/(?<=\.)\s+/)) {
+      if (/gh (issue|pr|run)[ `]/.test(sentence)) assert.match(sentence, /do(es)? not work/, `${file}: ${sentence}`);
+    }
+  }
+});
+
+test('regeln.md names gh-write.mjs, its kinds and the gh-read diff and checks kinds', () => {
+  const text = read('regeln.md');
+  assert.ok(text.includes('node .claude/harness/bin/gh-write.mjs'));
+  for (const kind of ['issue-create', 'comment <n>', 'issue-close', 'pr-create', 'pr-close', 'pr-update-branch', 'milestone-create', 'milestone-close', 'harness-issue', '`diff <n>`', '`checks <n>`']) {
+    assert.ok(text.includes(kind), `missing: ${kind}`);
+  }
+  assert.match(flat(text), /GraphQL and Actions APIs are not reachable from cloud sessions/);
+});
+
+test('propose-milestone writes milestones through gh-write, not gh api', () => {
+  const text = read('skills/propose-milestone/SKILL.md');
+  assert.ok(text.includes('gh-write.mjs milestone-create') && text.includes('gh-write.mjs milestone-close'));
+  assert.doesNotMatch(text, /gh api -X|--jq \.full_name/);
+});

@@ -14,9 +14,9 @@ exactly these texts and nothing added (no titles, no user data):
 proposal "Neuer Milestone-Vorschlag", reminder "Startet in 2 Tagen", start "Gestartet",
 final report "Milestone abgeschlossen". The reminder text assumes the production days (5 and 7).
 
-**Writes.** Body text always goes through a file in `/tmp/`, written with the Write tool.
-For `gh api` writes spell owner and repo out (`<o>/<r>`); get them once with
-`gh api "repos/{owner}/{repo}" --jq .full_name`. Comments: `gh issue comment <n> --body-file /tmp/<file>`.
+**Writes.** Every write goes through `node .claude/harness/bin/gh-write.mjs` (short: `gh-write.mjs`).
+Body text always goes through a file in `/tmp/`, written with the Write tool.
+Comments: `gh-write.mjs comment <n> --body-file /tmp/<file>`.
 Marker comments start with their marker as the first line, then one German sentence.
 
 ## Step 1: Read the state
@@ -47,7 +47,7 @@ For each open milestone with `open_issues` 0 and `closed_issues` > 0:
    then the sections "Gebaut", "Neue ADRs", "Getroffene Annahmen" and "Release-Vorschlag"
    (suggested version and why; the founder releases, never you). Then push
    "Milestone abgeschlossen".
-4. Close the milestone: `gh api -X PATCH repos/<o>/<r>/milestones/<number> -f state=closed`.
+4. Close the milestone: `gh-write.mjs milestone-close <number>`.
 
 ## Step 3: Open proposal
 
@@ -56,7 +56,7 @@ For the open proposal `<p>` (if several, the oldest), run
 for the report, do nothing else for it. Then:
 
 - `none` or `hold`: nothing.
-- `close`: a start that did not finish; the milestone exists. `gh issue close <p>`, no push.
+- `close`: a start that did not finish; the milestone exists. `gh-write.mjs issue-close <p>`, no push.
 - `remind`: comment with first line `<!-- milestone: reminded -->` and the sentence that the
   milestone starts in 2 days unless the founder objects. Push "Startet in 2 Tagen".
 - `revise`: dispatch `planner` with the issue number to revise the proposal. It posts the
@@ -73,18 +73,18 @@ The plan is the newest bot comment starting with `<!-- revised-at: `, else the i
 The milestone title is the proposal issue's title.
 
 1. If Step 1 lists no milestone with that title, create it:
-   `gh api -X POST repos/<o>/<r>/milestones -f "title=<title>"`. If one exists, reuse it
+   `gh-write.mjs milestone-create --title "<title>"`. If one exists, reuse it
    (a rerun after a half-done start): never create a second one.
 2. Read the issues already in it with `gh-read.mjs issues --milestone <number> --state all`.
    For each entry under **Geplante Issues** without an issue of the same title, write the
    body as `planner.md` describes for issues and run
-   `gh issue create --title "<title>" --label <feature|bug|chore> --milestone "<milestone title>" --body-file /tmp/<file>`.
+   `gh-write.mjs issue-create --title "<title>" --label <feature|bug|chore> --milestone "<milestone title>" --body-file /tmp/<file>`.
    Only these issues; **Eigene Idee des Teams** items become issues only if they are also
    listed under **Geplante Issues**. Nothing under **Abgelehnt (harte Grenzen)** or
    **Nicht dabei** becomes an issue.
 3. Comment with first line `<!-- milestone: started -->` and the list of created issue
    numbers. Push "Gestartet".
-4. Close the proposal: `gh issue close <p>`.
+4. Close the proposal: `gh-write.mjs issue-close <p>`.
 
 ## Step 5: New proposal
 
