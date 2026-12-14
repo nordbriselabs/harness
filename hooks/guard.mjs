@@ -11,7 +11,8 @@
  * `$?`) and a list of programs with their allowed forms. Everything else is denied. git and gh
  * get their own allowlists: pushes only to `claude/…`, no merges (the orchestrator enqueues via bin/enqueue.mjs
  * instead), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
- * issue and PR text (agents read it through bin/gh-read.mjs with its author filter). Edit/Write
+ * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), no gh issue/pr/run
+ * porcelain (GraphQL and Actions are blocked in cloud sessions; writes go through bin/gh-write.mjs). Edit/Write
  * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off.
  *
  * Accepted limit: an allowed program that runs a file (`node x.mjs`, `npm test`, `./script`,
@@ -53,6 +54,8 @@ const HAS_EXPANSION = /[$`]/;
 const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (author filter).';
 const NO_MERGE = 'agents never merge; the orchestrator enqueues reviewed PRs through bin/enqueue.mjs.';
 const NOT_ALLOWED = 'is not on the harness command allowlist';
+const USE_REST_TOOLS = 'GraphQL/Actions are blocked in cloud sessions; use bin/gh-write.mjs (writes) or bin/gh-read.mjs (reads).';
+const PORCELAIN_WRITES = new Set(['create', 'comment', 'close', 'edit', 'reopen', 'ready', 'update-branch', 'checkout']);
 /** The founder's control labels: agents may add them, never remove, rename or replace them. */
 const FOUNDER_LABEL = /on-hold|autopilot-stop/i;
 const FOUNDER_CONTROL = 'on-hold and autopilot-stop belong to the founder; agents never remove, rename or replace them.';
@@ -456,6 +459,16 @@ function checkNode(args, ctx) {
       ? ALLOW
       : deny('enqueue.mjs takes exactly two arguments: a PR number without leading zero and the 40-char lowercase hex SHA.');
   }
+  if (tool === 'gh-write.mjs') {
+    // Defense in depth: gh-write checks its body files itself; the target of harness-issue is fixed inside.
+    for (let j = 0; j < rest.length; j += 1) {
+      const file = rest[j] === '--body-file' ? rest[j + 1] ?? '' : rest[j].startsWith('--body-file=') ? rest[j].slice(12) : null;
+      if (file === null) continue;
+      const problem = fileProblem(file, ctx);
+      if (problem) return deny(`gh-write.mjs --body-file: ${problem}`);
+    }
+    return ALLOW;
+  }
   if (tool === 'sync.mjs') {
     return rest.length === 0 ? ALLOW : deny('sync.mjs takes no arguments.');
   }
@@ -806,11 +819,8 @@ function checkPush(args, dir, deps) {
 /** gh groups and the subcommands agents may run (null: any). */
 const GH_ALLOWED = {
   auth: ['status'],
-  pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'update-branch'],
-  issue: ['create', 'comment', 'edit', 'close', 'reopen'],
   label: ['list', 'create', 'edit'],
   release: ['list', 'download'],
-  run: ['list', 'view', 'watch', 'download'],
   workflow: ['list', 'view'],
   secret: ['list'],
   variable: ['list', 'get'],
@@ -840,68 +850,23 @@ function checkGh(args, ctx) {
   if (group === 'status') return deny(READ_VIA_GH_READ);
   if (group === 'pr' && sub === 'merge') return deny(NO_MERGE);
   if (group === 'pr' && sub === 'review') return deny('agents never post GitHub reviews; report to the orchestrator and comment on the issue.');
+  if (group === 'pr' && sub === 'diff') return deny(`${USE_REST_TOOLS} Read the diff with node .claude/harness/bin/gh-read.mjs diff <n>.`);
+  if (group === 'pr' && sub === 'checks') return deny(`${USE_REST_TOOLS} Read CI with node .claude/harness/bin/gh-read.mjs checks <n>.`);
+  if (group === 'run' || ((group === 'issue' || group === 'pr') && PORCELAIN_WRITES.has(sub))) return deny(USE_REST_TOOLS);
   if (group === 'auth' && (sub !== 'status' || rest.some((a) => /^--show-token(=|$)/.test(a) || /^-[^-]*t/.test(a)))) {
     return deny(`gh auth ${sub} is not allowed (credentials).`);
   }
   if (!Object.hasOwn(GH_ALLOWED, group)) return deny(`gh ${group} is not allowed for agents.`);
   const allowed = GH_ALLOWED[/** @type {keyof typeof GH_ALLOWED} */ (group)];
   if (allowed && !allowed.includes(sub)) return deny(`gh ${group} ${sub} is not allowed for agents (settings, releases, secrets, text by others).`);
-  // Only issue create may target another repository, and only nordbriselabs/harness (wishes); everything else stays on origin.
-  if (group === 'issue' && sub === 'create') {
-    const problem = issueCreateTargetProblem(rest);
-    if (problem) return deny(problem);
-  } else if (rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || REPO_URL.test(a))) {
+  if (rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || REPO_URL.test(a))) {
     return deny(`gh ${group} ${sub} works only on the origin repository: no -R/--repo, no URLs.`);
   }
   if (group === 'label' && sub === 'edit' && rest.some((a) => FOUNDER_LABEL.test(a))) return deny(FOUNDER_CONTROL);
-  if ((group === 'issue' || group === 'pr') && sub === 'edit') {
-    for (let j = 0; j < rest.length; j += 1) {
-      if (!longOption(rest[j], ['--remove-label'])) continue;
-      const eq = rest[j].indexOf('=');
-      if (FOUNDER_LABEL.test(eq < 0 ? rest[j + 1] ?? '' : rest[j].slice(eq + 1))) return deny(FOUNDER_CONTROL);
-    }
-  }
-  if ((group === 'issue' || group === 'pr') && sub === 'edit' && rest.some((a) => /^--body(-file)?(=|$)/.test(a) || /^-[bF]/.test(a))) {
-    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
-  }
-  if (group === 'issue' || group === 'pr') {
-    for (let j = 0; j < rest.length; j += 1) {
-      const [opt, attached] = rest[j].split(/=(.*)/s);
-      if (opt === '--body-file' || opt === '-F') {
-        const problem = fileProblem(attached ?? rest[j + 1] ?? '', ctx);
-        if (problem) return deny(problem);
-      }
-    }
-  }
   return ALLOW;
 }
 
 const REPO_URL = /:\/\/|github\.com[/:]/i;
-/** The one foreign repository agents may open issues in (regeln.md: wishes to the harness). */
-const HARNESS_REPO = /^((https:\/\/)?github\.com\/)?nordbriselabs\/harness$/i;
-
-/**
- * gh issue create: -R/--repo (any spelling) only with nordbriselabs/harness; no other URL anywhere.
- * @param {string[]} rest @returns {string | null}
- */
-function issueCreateTargetProblem(rest) {
-  const refused = 'gh issue create goes to origin or, with -R, only to nordbriselabs/harness.';
-  for (let j = 0; j < rest.length; j += 1) {
-    const a = rest[j];
-    /** @type {string | undefined} */
-    let target;
-    if (longOption(a, ['--repo'])) {
-      const eq = a.indexOf('=');
-      target = eq < 0 ? rest[(j += 1)] : a.slice(eq + 1);
-    } else if (a.startsWith('-R')) {
-      target = a === '-R' ? rest[(j += 1)] : a.slice(a[2] === '=' ? 3 : 2);
-    } else if (shortCluster(a, 'R') || REPO_URL.test(a)) {
-      return refused;
-    } else continue;
-    if (target === undefined || !HARNESS_REPO.test(target)) return refused;
-  }
-  return null;
-}
 
 const API_METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 /** @type {Record<string, string>} */
@@ -950,7 +915,7 @@ const R = 'repos/[^/]+/[^/]+';
 /** GET endpoints agents may read directly (F4); everything else may carry text by other people. */
 const READABLE = [
   `${R}`, `${R}/pulls/\\d+/files`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
-  `${R}/check-suites/\\d+`, `${R}/actions/runs/\\d+/jobs`, `${R}/actions/jobs/\\d+/logs`, `${R}/milestones`,
+  `${R}/check-suites/\\d+`, `${R}/milestones`,
   `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/.+`,
 ].map((p) => new RegExp(`^${p}$`, 'i'));
 const SETTINGS = new RegExp(`^${R}(/.+)?/(rulesets|secrets|protection|hooks|keys)(/|$)`, 'i');
