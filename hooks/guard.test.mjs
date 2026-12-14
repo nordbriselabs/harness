@@ -297,11 +297,39 @@ describe('web and MCP', () => {
     }
     assert.equal(mcp('create_pull_request_review', { event: 'APPROVE' }).allow, false);
   });
-  it('allows diffs, files and ordinary writes', () => {
-    for (const n of ['create_pull_request', 'add_issue_comment', 'create_issue', 'get_pull_request_files', 'get_pull_request_diff']) {
-      assert.equal(mcp(n).allow, true, n);
+  it('allows only code reads on origin: diffs, files, PR status and file contents', () => {
+    const origin = { owner: 'o', repo: 'r' };
+    for (const n of ['get_pull_request_files', 'get_pull_request_diff', 'get_file_contents']) {
+      assert.equal(mcp(n, origin).allow, true, n);
     }
-    assert.equal(mcp('pull_request_read', { method: 'get_diff' }).allow, true);
+    for (const method of ['get_diff', 'get_files', 'get_status']) {
+      assert.equal(mcp('pull_request_read', { ...origin, method }).allow, true, method);
+      assert.equal(mcp('pull_request_read', { owner: 'evil', repo: 'x', method }).allow, false, method);
+      assert.equal(mcp('pull_request_read', { method }).allow, false, method);
+    }
+    for (const method of ['get', 'get_comments', 'get_reviews', 'get_review_comments', '', 'GET_DIFF']) {
+      assert.equal(mcp('pull_request_read', { ...origin, method }).allow, false, method);
+    }
+  });
+  it('denies every GitHub MCP write and points to gh-write.mjs', () => {
+    const origin = { owner: 'o', repo: 'r' };
+    const writes = [
+      ['create_pull_request', {}], ['add_issue_comment', { body: 'x' }], ['create_issue', { title: 't' }],
+      ['update_issue', { issue_number: 3, state: 'closed' }], ['issue_write', { method: 'update', issue_number: 3, state: 'closed' }],
+      ['issue_write', { method: 'create', title: 't', labels: ['on-hold'] }], ['update_pull_request', { pullNumber: 3, state: 'closed' }],
+      ['add_labels', { issue_number: 3, labels: ['bug'] }], ['remove_issue_label', { issue_number: 3, label: 'bug' }],
+      ['create_branch', { branch: 'x' }], ['label_write', { method: 'create', name: 'x' }], ['sub_issue_write', { method: 'add' }],
+      ['update_pull_request_branch', { pullNumber: 3 }], ['create_milestone', { title: 'v1' }],
+    ];
+    for (const [n, input] of writes) {
+      const v = mcp(n, { ...origin, ...input });
+      assert.equal(v.allow, false, n);
+      assert.equal(v.allow ? '' : v.reason, 'GitHub MCP writes are not allowed; use bin/gh-write.mjs.', n);
+    }
+  });
+  it('closes issues neither via update_issue nor via issue_write method update', () => {
+    assert.equal(mcp('update_issue', { owner: 'o', repo: 'r', issue_number: 3, state: 'closed' }).allow, false);
+    assert.equal(mcp('issue_write', { method: 'update', owner: 'o', repo: 'r', issue_number: 3, state: 'closed', state_reason: 'completed' }).allow, false);
   });
 });
 
@@ -1014,8 +1042,8 @@ describe('final review fixes', () => {
       assert.equal(mcp('update_issue', { owner: 'o', repo: 'r', issue_number: 3, labels: ['bug'] }).allow, false);
       assert.equal(mcp('issue_write', { method: 'update', owner: 'o', repo: 'r', issue_number: 3, labels: ['bug'] }).allow, false);
       assert.equal(mcp('label_write', { method: 'delete', owner: 'o', repo: 'r', name: 'Autopilot-Stop' }).allow, false);
-      assert.equal(mcp('issue_write', { method: 'create', owner: 'o', repo: 'r', title: 't', labels: ['on-hold'] }).allow, true);
-      assert.equal(mcp('remove_issue_label', { owner: 'o', repo: 'r', issue_number: 3, label: 'bug' }).allow, true);
+      assert.equal(mcp('issue_write', { method: 'create', owner: 'o', repo: 'r', title: 't', labels: ['on-hold'] }).allow, false);
+      assert.equal(mcp('remove_issue_label', { owner: 'o', repo: 'r', issue_number: 3, label: 'bug' }).allow, false);
     });
   });
 

@@ -13,7 +13,8 @@
  * instead), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
  * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), no gh issue/pr/run
  * porcelain (GraphQL and Actions are blocked in cloud sessions; writes go through bin/gh-write.mjs). Edit/Write
- * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off.
+ * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off. GitHub MCP
+ * tools are an allowlist of code reads on origin; every MCP write is denied.
  *
  * Accepted limit: an allowed program that runs a file (`node x.mjs`, `npm test`, `./script`,
  * project scripts) can do anything that file does. This is layer 2: it stops accidents and naive
@@ -1014,35 +1015,24 @@ function fileProblem(file, ctx) {
 // MCP, files
 // ---------------------------------------------------------------------------------------------
 
-const MCP_BLOCKED =
-  /merge|push_files|create_or_update_file|delete_file|create_branch|update_ref|release|tag|secret|ruleset|protection|workflow|repositor|fork|collaborator|hook|team|org|dismiss|minimize|review|(update|delete|edit)_\w*comment|comment\w*_(update|delete|edit)/i;
-const MCP_TEXT_READ =
-  /^(get|list|search|read)_.*(issue|pull|comment|review|discussion|notification)|(issue|pull_request|comment|review|discussion|notification)s?_(read|get|list|search)/i;
-const MCP_CODE_READ = /pull_request_(files|diff|status)$/i;
-/** Commits and search results carry text by other people. */
-const MCP_EXTERNAL_READ = /list_commits|get_commit|(^|_)search(_|$)/i;
+/** The only GitHub MCP tools agents may call: code reads, on origin only. Writes go through bin/gh-write.mjs. */
+const MCP_CODE_TOOLS = new Set(['get_file_contents', 'get_pull_request_diff', 'get_pull_request_files']);
+const MCP_PR_READ_METHODS = new Set(['get_diff', 'get_files', 'get_status']);
+const MCP_WRITE = 'GitHub MCP writes are not allowed; use bin/gh-write.mjs.';
+const MCP_READ_SHAPE = /^(get|list|search|read)_|_read$/i;
 
-/** @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
+/** An allowlist: everything but the code reads above is denied. @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
 function checkMcp(tool, toolInput, deps) {
-  const name = tool.split('__').pop() ?? '';
-  if (MCP_BLOCKED.test(name)) return deny(`the GitHub MCP tool ${name} is not allowed for agents.`);
-  if (/"event"\s*:\s*"approve"/i.test(JSON.stringify(toolInput))) return deny('agents never approve pull requests.');
-  if ('owner' in toolInput || 'repo' in toolInput || /get_file_contents/i.test(name)) {
-    const problem = originProblem(toolInput.owner, toolInput.repo, deps);
-    if (problem) return deny(`GitHub MCP tools reach ${problem}`);
+  const name = (tool.split('__').pop() ?? '').toLowerCase();
+  const codeRead = MCP_CODE_TOOLS.has(name) || (name === 'pull_request_read' && MCP_PR_READ_METHODS.has(String(toolInput.method ?? '')));
+  if (!codeRead) {
+    if (MCP_READ_SHAPE.test(name)) {
+      return deny(`the GitHub MCP tool ${name} is not allowed; MCP reads are limited to diffs, files and file contents of origin. ${READ_VIA_GH_READ}`);
+    }
+    return deny(MCP_WRITE);
   }
-  const method = String(toolInput.method ?? '');
-  const changes = /remove|delete|update|edit|write|set|replace|rename/i.test(`${name} ${method}`) && method !== 'create';
-  if (changes && (FOUNDER_LABEL.test(JSON.stringify(toolInput)) || (/issue/i.test(name) && 'labels' in toolInput))) {
-    return deny(`${FOUNDER_CONTROL} Add labels with the add-labels tool.`);
-  }
-  if (/issue|pull_request/i.test(name) && /update|edit|write/i.test(name) && !/create/i.test(name) && 'body' in toolInput && toolInput.method !== 'create') {
-    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
-  }
-  if (/^pull_request_read$/i.test(name) && /^get_(diff|files|status)$/.test(String(toolInput.method ?? ''))) return ALLOW;
-  if (MCP_TEXT_READ.test(name) && !MCP_CODE_READ.test(name)) return deny(READ_VIA_GH_READ);
-  if (MCP_EXTERNAL_READ.test(name)) return deny(`the GitHub MCP tool ${name} returns text by other people; read commits locally with git log.`);
-  return ALLOW;
+  const problem = originProblem(toolInput.owner, toolInput.repo, deps);
+  return problem ? deny(`GitHub MCP tools reach ${problem}`) : ALLOW;
 }
 
 /** @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
