@@ -13,7 +13,7 @@
  * instead), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
  * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), no gh issue/pr/run
  * porcelain (GraphQL and Actions are blocked in cloud sessions; writes go through bin/gh-write.mjs). Edit/Write
- * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off. GitHub MCP
+ * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch and all non-GitHub MCP tools are off. GitHub MCP
  * tools allow only get_file_contents on origin; every MCP write is denied. PR code by anyone is read
  * only through gh-read.mjs diff (author rule): no pull refs, PR files or fetches by SHA.
  *
@@ -1055,6 +1055,7 @@ function fileProblem(file, ctx) {
 /** PR diffs and files are not here: they go through gh-read.mjs diff <n> with its author rule. */
 const MCP_CODE_TOOLS = new Set(['get_file_contents']);
 const MCP_WRITE = 'GitHub MCP writes are not allowed; use bin/gh-write.mjs.';
+const MCP_OFF = 'MCP tools are switched off in autonomous runs; use bin/gh-read.mjs and bin/gh-write.mjs.';
 const MCP_READ_SHAPE = /^(get|list|search|read)_|_read$/i;
 
 /** An allowlist: everything but the code reads above is denied. @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
@@ -1097,7 +1098,9 @@ export function decide(input, deps) {
   const toolInput = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (tool === 'WebFetch' || tool === 'WebSearch') return deny(`${tool} is switched off in autonomous runs.`);
   if (/^(Edit|Write|NotebookEdit|MultiEdit)$/.test(tool)) return checkFileEdit(toolInput, deps);
-  if (/^mcp__/i.test(tool) && /github/i.test(tool)) return checkMcp(tool, toolInput, deps);
+  if (/^mcp__/i.test(tool)) {
+    return /github/i.test(tool) ? checkMcp(tool, toolInput, deps) : deny(MCP_OFF);
+  }
   if (tool !== 'Bash' && tool !== 'Monitor') return ALLOW;
   if (typeof toolInput.command !== 'string') return deny('the guard could not read the command.');
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : deps.projectDir;

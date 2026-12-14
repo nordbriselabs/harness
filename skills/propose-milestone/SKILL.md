@@ -14,6 +14,10 @@ exactly these texts and nothing added (no titles, no user data):
 proposal "Neuer Milestone-Vorschlag", reminder "Startet in 2 Tagen", start "Gestartet",
 final report "Milestone abgeschlossen". The reminder text assumes the production days (5 and 7).
 
+**Proposal title.** The milestone's name is the proposal issue's title without a leading
+`Milestone-Vorschlag:` and the spaces after it, if present. Use this rule wherever a
+proposal is matched to a milestone or a milestone is named.
+
 **Writes.** Every write goes through `node .claude/harness/bin/gh-write.mjs` (short: `gh-write.mjs`).
 Body text always goes through a file in `/tmp/`, written with the Write tool.
 Comments: `gh-write.mjs comment <n> --body-file /tmp/<file>`.
@@ -32,7 +36,7 @@ For each open milestone with `open_issues` 0 and `closed_issues` > 0:
 
 1. Its proposal is the issue from
    `gh-read.mjs issues --label milestone-proposal --state closed` by `nordbrise-agent` whose
-   title equals the milestone title. No such issue (a milestone from before the harness or
+   title equals the milestone title (after dropping the prefix, see "Proposal title"). No such issue (a milestone from before the harness or
    made by the founder): leave the milestone alone, never report on it or close it, and
    name it once in your report. Read `gh-read.mjs comments <p>`. If a bot comment starts with
    `<!-- milestone: final-report -->`, skip to item 4 (never report twice).
@@ -70,7 +74,7 @@ The plan is the newest bot comment starting with `<!-- revised-at: `, else the i
 (from `gh-read.mjs comments <p>` and `gh-read.mjs issue <p>`). Its sections are those of
 `planner.md`: **Ziel**, **Umfang**, **Nicht dabei**, **Geplante Issues**,
 **Eigene Idee des Teams**, **Abgelehnt (harte Grenzen)**, **Offene Punkte aus dem alten Ablauf**.
-The milestone title is the proposal issue's title.
+The milestone title is the proposal issue's title without the `Milestone-Vorschlag:` prefix.
 
 1. If Step 1 lists no milestone with that title, create it:
    `gh-write.mjs milestone-create --title "<title>"`. If one exists, reuse it

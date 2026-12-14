@@ -87,7 +87,7 @@ describe('install', () => {
   it('generates the four matchers with the fail-closed loader as the fixed command', () => {
     const entries = hookConfig().hooks.PreToolUse;
     assert.deepEqual(entries.map((e) => e.matcher),
-      ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__']);
+      ['^(Bash|Monitor)$', '^(Edit|Write|NotebookEdit|MultiEdit)$', '^(WebFetch|WebSearch)$', '^[Mm][Cc][Pp]__']);
     for (const e of entries) {
       assert.deepEqual(e.hooks, [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard-entry.mjs"' }]);
     }

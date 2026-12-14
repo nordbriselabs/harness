@@ -16,7 +16,7 @@ const MATCHERS = [
   '^(Bash|Monitor)$',
   '^(Edit|Write|NotebookEdit|MultiEdit)$',
   '^(WebFetch|WebSearch)$',
-  '^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__',
+  '^[Mm][Cc][Pp]__',
 ];
 
 /** The hook block that goes into the project's `.claude/settings.json`. */
