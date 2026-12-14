@@ -4,6 +4,10 @@
 - Status: Entwurf, wartet auf Freigabe durch den Gründer
 - Betroffene Repos: `harness` (neu), `heimro`, `open-clubmanager`, `hq`
 
+> **Hinweis 2026-12-14:** Cloud-Sessions blocken GraphQL und Actions. Darum gelten `gh issue create|comment|close`,
+> `gh pr create|comment|close|checks|diff|update-branch`, `gh run view` und `gh api` mit Autoren-Filter hier nicht mehr
+> als Arbeitsweise der Agents. Sie schreiben mit `bin/gh-write.mjs` und lesen mit `bin/gh-read.mjs`.
+
 > **Stand nach dem Spike:** Ansatz A (Plugin) ist ersetzt. Plugins laden in Cloud-Läufen nicht.
 > `bin/install.mjs` kopiert das Harness nach `.claude/` ins Projekt, Updates kommen als PR. Siehe
 > `docs/plans/2026-12-13-agent-harness.md`, Abschnitt „Änderung nach dem Spike“, und

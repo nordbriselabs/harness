@@ -15,6 +15,8 @@ milestone. Read issues and comments only with gh-read.
 Write it when the orchestrator asks (no proposal open and the current milestone is about 70 %
 done, or there is none). Write the body to a file in the temp directory, then
 `node .claude/harness/bin/gh-write.mjs issue-create --title "<title>" --label milestone-proposal --body-file <file>`.
+The issue title is only the milestone's name: short, German, with no prefix such as
+"Milestone-Vorschlag:" (the `milestone-proposal` label marks the issue as a proposal).
 In German, with exactly these sections:
 
 - **Ziel**: one or two sentences, measurable against `LEITLINIE.md`.

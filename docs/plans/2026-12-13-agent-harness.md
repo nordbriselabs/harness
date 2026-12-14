@@ -1,5 +1,9 @@
 # nordbriselabs Agent-Harness – Umsetzungsplan (Teil 1: Harness-Repo)
 
+> **Hinweis 2026-12-14:** Cloud-Sessions blocken GraphQL und Actions. Darum gelten `gh issue create|comment|close`,
+> `gh pr create|comment|close|checks|diff|update-branch`, `gh run view` und `gh api` mit Autoren-Filter hier nicht mehr
+> als Arbeitsweise der Agents. Sie schreiben mit `bin/gh-write.mjs` und lesen mit `bin/gh-read.mjs`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Ein Repo `nordbriselabs/harness` bauen, das jedes App-Projekt als Claude-Code-Plugin lädt
