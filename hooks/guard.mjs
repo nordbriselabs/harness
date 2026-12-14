@@ -62,12 +62,12 @@ const PULL_REF = /refs\/pull\/|ref=pull\//i;
 
 /**
  * A plain branch name: no globs, refspecs (`:`, leading `+`), `..`, pull refs, other ref namespaces
- * (only `refs/heads/<name>`) and no hex-only names (those may be commit SHAs, also of fork PRs).
+ * (only `refs/heads/<name>`) and no hex-only names of 4–40 chars (those may be commit SHAs, also of fork PRs).
  * @param {unknown} name
  */
 function isBranchName(name) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9][\w./-]*$/.test(name) || name.includes('..')) return false;
-  if (/^[0-9a-f]{7,40}$/i.test(name) || /(^|\/)pull\//i.test(name)) return false;
+  if (/^[0-9a-f]{4,40}$/i.test(name) || /(^|\/)pull\//i.test(name)) return false;
   return !/^refs\//i.test(name) || /^refs\/heads\/[A-Za-z0-9]/.test(name);
 }
 const USE_REST_TOOLS = 'GraphQL/Actions are blocked in cloud sessions; use bin/gh-write.mjs (writes) or bin/gh-read.mjs (reads).';
@@ -928,8 +928,7 @@ function parseApi(args) {
 const R = 'repos/[^/]+/[^/]+';
 /** GET endpoints agents may read directly (F4); everything else may carry text by other people. */
 const READABLE = [
-  `${R}`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
-  `${R}/check-suites/\\d+`, `${R}/milestones`,
+  `${R}`, `${R}/milestones`,
   `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/(heads|tags)/.+`,
 ].map((p) => new RegExp(`^${p}$`, 'i'));
 const SETTINGS = new RegExp(`^${R}(/.+)?/(rulesets|secrets|protection|hooks|keys)(/|$)`, 'i');
@@ -969,6 +968,9 @@ function checkApi(args, ctx) {
   if (method === 'GET') {
     if (/\/contents(\/|$)/i.test(literal)) {
       const query = positional[0].includes('?') ? positional[0].slice(positional[0].indexOf('?') + 1) : '';
+      const keys = [...new URLSearchParams(query).keys(), ...fields.map((f) => f.key)];
+      const odd = keys.find((k) => /^ref/i.test(k) && k.toLowerCase() !== 'ref');
+      if (odd !== undefined) return deny(`contents reads take only the key ref, not ${odd}.`);
       const refs = [...new URLSearchParams(query)].filter(([k]) => k.toLowerCase() === 'ref').map(([, v]) => v);
       refs.push(...fields.filter((f) => f.key === 'ref').map((f) => f.value));
       if (refs.some((r) => !isBranchName(r))) return deny(`contents reads take ref only as a branch name (or no ref for the default branch); ${PR_CODE}`);

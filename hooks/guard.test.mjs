@@ -79,7 +79,6 @@ describe('allowed commands', () => {
     'node .claude/harness/bin/gh-write.mjs comment 3 --body-file /tmp/c.md',
     'gh auth status',
     'gh api repos/o/r/branches',
-    'gh api repos/o/r/commits/abc/check-runs',
     'gh api -X POST repos/o/r/issues/3/labels -f "labels[]=prio"',
     'gh api repos/o/r/issues/3/comments -F body=@/tmp/comment.md',
     'gh api repos/o/r/milestones -f title=M1',
@@ -490,10 +489,9 @@ describe('fix round 1', () => {
       blocked(c);
     }
     for (const c of [
-      'gh api repos/o/r', 'gh api repos/o/r/commits/abc/check-runs', 'gh api repos/o/r/commits/abc/status',
-      'gh api repos/o/r/commits/abc/statuses',
+      'gh api repos/o/r',
       'gh api repos/o/r/milestones', 'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts',
-      'gh api repos/o/r/branches', 'gh api repos/o/r/branches/main', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
+      'gh api repos/o/r/branches', 'gh api repos/o/r/branches/main',
       'gh api repos/o/r/git/refs/heads/main', 'gh api repos/o/r/git/ref/heads/main', 'gh api user --jq .login',
       'gh api "repos/{owner}/{repo}/milestones/3"', // B1: braces only inside quotes
     ]) {
@@ -1184,6 +1182,31 @@ describe('GitHub porcelain is replaced by gh-read.mjs and gh-write.mjs (GraphQL/
     ]) {
       allowed(c);
     }
+  });
+  it('CI state is read only through gh-read checks (no check-run, check-suite or status reads)', () => {
+    for (const c of [
+      'gh api repos/o/r/commits/abc/check-runs', 'gh api repos/o/r/commits/abc/status', 'gh api repos/o/r/commits/abc/statuses',
+      'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5', `gh api repos/o/r/commits/${'a'.repeat(40)}/check-runs`,
+    ]) {
+      blocked(c);
+    }
+  });
+  it('branch names that are hex-only of 4 to 40 chars are denied (could be short SHAs)', () => {
+    for (const ref of ['abcd', 'DEADBEEF', 'a1b2c3', 'f'.repeat(40)]) {
+      blocked(`git fetch origin ${ref}`);
+      blocked(`gh api "repos/o/r/contents/a.md?ref=${ref}"`);
+    }
+    for (const ref of ['abc', 'main', 'beef-1', 'g1234', 'a'.repeat(41)]) allowed(`git fetch origin ${ref}`);
+  });
+  it('contents reads deny ref-like keys other than ref', () => {
+    for (const c of [
+      'gh api "repos/o/r/contents/a.md?refs=x"', 'gh api "repos/o/r/contents/a.md?ref_name=x"', 'gh api "repos/o/r/contents/a.md?REFX=main"',
+      'gh api "repos/o/r/contents/a.md?ref=main&reference=x"', 'gh api -X GET repos/o/r/contents/a.md -f refs=x',
+    ]) {
+      blocked(c);
+    }
+    allowed('gh api "repos/o/r/contents/a.md?ref=main"');
+    allowed('gh api "repos/o/r/contents/a.md?REF=main"');
   });
   it('gh api GET never sends a field from a file', () => {
     blocked('gh api -X GET repos/o/r/milestones -F state=@/tmp/f');
