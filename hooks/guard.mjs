@@ -955,6 +955,9 @@ function checkApi(args, ctx) {
   }
   if (/\/labels\/(on-hold|autopilot-stop)$/i.test(literal)) return deny(FOUNDER_CONTROL);
   if (/\/issues\/\d+\/labels$/i.test(literal) && method !== 'POST') return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
+  if (/\/(issues|pulls)\/\d+$/i.test(literal) && fields.some((f) => f.key === 'state')) {
+    return deny('close issues only with node .claude/harness/bin/gh-write.mjs issue-close <n> and PRs with gh-write.mjs pr-close <n> (they keep founder-controlled items open).');
+  }
   if (/\/issues\/\d+$/i.test(literal) && fields.some((f) => f.key.startsWith('labels'))) return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
   if (endpoint !== literal) return deny('spell owner and repo out in gh api writes, without {owner}/{repo}.');
   let repo;

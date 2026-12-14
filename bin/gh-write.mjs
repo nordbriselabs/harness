@@ -23,6 +23,9 @@ import { fetchAll, ghJson, originRepo } from './gh-read.mjs';
 export const HARNESS_REPO = 'nordbriselabs/harness';
 const BOT = 'nordbrise-agent';
 const RUNNING = 'autopilot-running';
+const STATUS_TITLE = 'Autopilot';
+/** The founder's control labels: an issue carrying one is closed only by the founder. */
+const FOUNDER_LABELS = ['on-hold', 'autopilot-stop'];
 const SYNC_PREFIX = 'claude/harness-sync-';
 const CLAUDE_BRANCH = /^claude\/[\w./-]+$/;
 const NUMBER = /^[1-9]\d*$/;
@@ -243,6 +246,11 @@ async function run(kind, n, opts, repo, d) {
       const issue = await d.ghJson(`${base}/issues/${n}`);
       if (!isObject(issue)) throw new Error('unexpected issue shape');
       if (issue.pull_request !== undefined) throw new Error(`refused: #${n} is a pull request; use pr-close`);
+      // Closing would hide autopilot-stop / on-hold from enqueue.mjs and run-lock.mjs (open issues only).
+      if (issue.title === STATUS_TITLE) throw new Error(`refused: #${n} is the Autopilot status issue`);
+      if (!Array.isArray(issue.labels)) throw new Error('unexpected type for labels');
+      const labels = issue.labels.map((/** @type {any} */ l) => (typeof l === 'string' ? l : isObject(l) && typeof l.name === 'string' ? l.name : ''));
+      if (labels.some((l) => FOUNDER_LABELS.some((f) => same(l, f)))) throw new Error(`refused: #${n} carries a founder control label (on-hold or autopilot-stop)`);
       await d.ghSend('PATCH', `${base}/issues/${n}`, { state: 'closed' });
       return `closed #${n}`;
     }
@@ -254,6 +262,7 @@ async function run(kind, n, opts, repo, d) {
         throw new Error('cannot read the current branch');
       }
       if (!CLAUDE_BRANCH.test(head)) throw new Error('refused: the current branch is no claude/… branch');
+      if (head.startsWith(SYNC_PREFIX)) throw new Error('refused: claude/harness-sync-… branches belong to sync.mjs');
       const info = await d.ghJson(base);
       if (!isObject(info) || typeof info.default_branch !== 'string' || info.default_branch === '') throw new Error('unexpected repository shape');
       const created = await d.ghSend('POST', `${base}/pulls`, { title, body, head, base: info.default_branch });

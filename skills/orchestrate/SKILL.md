@@ -37,7 +37,8 @@ enqueue or close them. For each other bot PR on a `claude/` branch, oldest first
    `enqueue.mjs` put it in the merge queue at the reviewed head and nothing has pushed to
    it since: skip it. Otherwise read `gh-read.mjs comments <n>`. Fix rounds so far =
    the highest N in bot comments starting with `<!-- fix-round: N -->`.
-2. `gh-read.mjs checks <n>`. `pending: true`: leave the PR for the next run.
+2. `gh-read.mjs checks <n>`. `pending: true` (no checks yet counts as running): leave the
+   PR for the next run.
 3. Never update a branch only because it is behind main: the merge queue tests every PR
    against the latest main. Only on `conflicts: true` run `gh-write.mjs pr-update-branch <n>`
    (it merges; never rebase) and leave the PR for the next run. If it fails, do a fix round for

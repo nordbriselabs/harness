@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -314,6 +314,22 @@ describe('checks', () => {
     assert.ok(calls.includes(`repos/o/r/commits/${SHA}/check-runs?per_page=100&page=1`));
     assert.ok(calls.includes('repos/o/r/check-runs/2/annotations?per_page=50'));
   });
+  it('reports no check runs as none and pending (CI not started yet)', async () => {
+    const { deps } = setup({ [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: 0, check_runs: [] } });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.deepEqual(out, { sha: SHA, none: true, pending: true, runs: [], failures: [] });
+  });
+  it('sets none false when runs exist, and caps run names and annotation paths at 200 chars', async () => {
+    const { deps } = setup({
+      [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: 1, check_runs: [runEntry(1, 'completed', 'failure', 'n'.repeat(300))] },
+      'repos/o/r/check-runs/1/annotations': [{ path: 'p'.repeat(300), start_line: 1, message: 'm' }],
+    });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.equal(out.none, false);
+    assert.equal(out.runs[0].name.length, 200);
+    assert.equal(out.failures[0].name.length, 200);
+    assert.equal(out.failures[0].annotations[0].path.length, 200);
+  });
   it('treats failure, timed_out, cancelled and action_required as failures; pending false when all completed', async () => {
     const kinds = ['failure', 'timed_out', 'cancelled', 'action_required', 'success', 'neutral', 'skipped'];
     const { deps } = setup({
@@ -386,6 +402,19 @@ describe('CLI process', () => {
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /exit 4/);
     assert.doesNotMatch(r.stderr, /SECRETPAYLOAD/);
+  });
+  it('exits quietly when stdout is closed early (EPIPE)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghread-'));
+    const pr = JSON.stringify({ number: 4, user: { login: 'nordbrise-agent' }, head: { sha: 'e'.repeat(40), ref: 'claude/x' } });
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\nif [ "$2" = "-H" ]; then head -c 1500000 /dev/zero | tr '\\0' x; else echo '${pr}'; fi\n`);
+    writeFileSync(join(dir, 'git'), '#!/bin/sh\necho https://github.com/o/r.git\n');
+    chmodSync(join(dir, 'gh'), 0o755);
+    chmodSync(join(dir, 'git'), 0o755);
+    const sh = `{ "${process.execPath}" "${script}" diff 4 2>"${dir}/err"; echo $? >"${dir}/status"; } | head -c 10 >/dev/null`;
+    const r = spawnSync('sh', ['-c', sh], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(r.status, 0);
+    assert.equal(readFileSync(join(dir, 'err'), 'utf8'), '');
+    assert.equal(readFileSync(join(dir, 'status'), 'utf8').trim(), '0');
   });
   it('exits 2 on bad usage', () => {
     const r = spawnSync(process.execPath, [script, 'wat'], { encoding: 'utf8' });

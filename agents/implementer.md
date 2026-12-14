@@ -35,7 +35,7 @@ orchestrator. Work on exactly that, nothing else.
 
 1. Read the findings the orchestrator passed you, and the PR's comments with gh-read. For CI
    failures read `node .claude/harness/bin/gh-read.mjs checks <n>` (failed runs with their
-   annotations); CI logs are not reachable, so run the failing checks locally to see the errors.
+   annotations; no checks yet counts as running, not green); CI logs are not reachable, so run the failing checks locally to see the errors.
 2. `git switch <branch>`, `git fetch origin`, `git merge --no-edit origin/main`. On
    conflicts: resolve them in the files, `git add <files>`, then `git commit -m "<msg>"`.
    Rerun the full checks.

@@ -154,10 +154,29 @@ describe('comment', () => {
 
 describe('issue-close', () => {
   it('closes an issue with state=closed only', async () => {
-    const f = fake({ 'repos/o/r/issues/8': { number: 8, state: 'open' } }, { 'PATCH repos/o/r/issues/8': { number: 8 } });
+    const f = fake({ 'repos/o/r/issues/8': { number: 8, state: 'open', title: 't', labels: [] } }, { 'PATCH repos/o/r/issues/8': { number: 8 } });
     const r = await main(['issue-close', '8'], f.deps);
     assert.deepEqual([r.code, r.stdout], [0, 'closed #8\n']);
     assert.deepEqual(f.writes(), [['PATCH', 'repos/o/r/issues/8', { state: 'closed' }]]);
+  });
+  const founderControlled = {
+    'on-hold': { number: 8, title: 't', labels: [{ name: 'On-Hold' }] },
+    'autopilot-stop': { number: 8, title: 't', labels: [{ name: 'bug' }, { name: 'AUTOPILOT-STOP' }] },
+    'status issue': { number: 8, title: 'Autopilot', labels: [], user: { login: 'nordbrise-agent' } },
+    'malformed labels': { number: 8, title: 't', labels: 'on-hold' },
+  };
+  for (const [name, issue] of Object.entries(founderControlled)) {
+    it(`refuses: ${name}`, async () => {
+      const f = fake({ 'repos/o/r/issues/8': issue }, { 'PATCH repos/o/r/issues/8': {} });
+      const r = await main(['issue-close', '8'], f.deps);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /^gh-write issue-close: /);
+      assert.equal(f.writes().length, 0);
+    });
+  }
+  it('closes an issue with ordinary labels (strings or objects)', async () => {
+    const f = fake({ 'repos/o/r/issues/8': { number: 8, title: 'Autopilot v2', labels: [{ name: 'bug' }, 'prio'] } }, { 'PATCH repos/o/r/issues/8': {} });
+    assert.equal((await main(['issue-close', '8'], f.deps)).code, 0);
   });
   it('refuses a pull request', async () => {
     const f = fake({ 'repos/o/r/issues/8': { number: 8, pull_request: {} } }, { 'PATCH repos/o/r/issues/8': {} });
@@ -175,8 +194,8 @@ describe('pr-create', () => {
     assert.deepEqual([r.code, r.stdout], [0, 'created #21\n']);
     assert.deepEqual(f.writes(), [['POST', 'repos/o/r/pulls', { title: 'feat: x', body: BODY, head: 'claude/feature-x', base: 'main' }]]);
   });
-  it('refuses a branch outside claude/', async () => {
-    for (const b of ['main', 'HEAD', 'feature/x', 'claude/', 'claude/a b', 'claude/x:main']) {
+  it('refuses a branch outside claude/ and harness sync branches', async () => {
+    for (const b of ['claude/harness-sync-abc1234', 'main', 'HEAD', 'feature/x', 'claude/', 'claude/a b', 'claude/x:main']) {
       const f = fake({ 'repos/o/r': { default_branch: 'main' } }, { 'POST repos/o/r/pulls': { number: 21 } }, { branch: () => b });
       const r = await main(['pr-create', '--title', 't', '--body-file', '/tmp/b.md'], f.deps);
       assert.equal(r.code, 1, b);

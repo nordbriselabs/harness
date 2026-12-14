@@ -362,7 +362,6 @@ describe('fix round 1', () => {
     blocked('gh pr edit 3 --body-file /tmp/b.md');
     blocked('gh issue edit 3 -b x');
     assert.equal(call('mcp__github__update_issue', { issue_number: 3, body: 'x' }).allow, false);
-    allowed('gh api -X PATCH repos/o/r/issues/3 -f state=closed');
     allowed('gh api repos/o/r/issues -f title=t -f body=b');
     allowed('gh api repos/o/r/pulls -f head=claude/x -f base=main -f title=t -f body=b');
   });
@@ -1008,7 +1007,6 @@ describe('final review fixes', () => {
       allowed('gh api -X POST repos/o/r/issues/3/labels -f "labels[]=on-hold"');
       allowed('gh api -X POST repos/o/r/issues/3/labels -f "labels[]=autopilot-stop"');
       allowed('gh api -X DELETE repos/o/r/issues/3/labels/bug');
-      allowed('gh api -X PATCH repos/o/r/issues/3 -f state=closed');
       allowed('gh api -X POST repos/o/r/issues -f title=t -f "labels[]=on-hold"');
     });
     it('denies MCP label removals and label-set replacements', () => {
@@ -1072,6 +1070,17 @@ describe('GitHub porcelain is replaced by gh-read.mjs and gh-write.mjs (GraphQL/
     for (const c of commands) {
       assert.equal(blocked(c), 'GraphQL/Actions are blocked in cloud sessions; use bin/gh-write.mjs (writes) or bin/gh-read.mjs (reads).', c);
     }
+  });
+  it('denies closing or reopening issues and PRs with gh api (gh-write checks the founder controls)', () => {
+    for (const c of [
+      'gh api -X PATCH repos/o/r/issues/3 -f state=closed', 'gh api -X POST repos/o/r/issues/3 -f state=closed',
+      'gh api -X PATCH repos/o/r/issues/3 -F state=open', 'gh api repos/o/r/issues/3 -f state=closed',
+      'gh api -X PATCH repos/o/r/pulls/3 -f state=closed', 'gh api -X PATCH repos/O/R/Pulls/3 -f state=closed',
+      'gh api -X PATCH repos/o/r/issues/3 -f state_reason=completed -f state=closed',
+    ]) {
+      assert.match(blocked(c), /gh-write\.mjs (issue-close|pr-close)/, c);
+    }
+    allowed('gh api -X PATCH repos/o/r/milestones/2 -f state=closed');
   });
   it('denies other issue and PR subcommands too', () => {
     for (const c of ['gh issue develop 3', 'gh issue develop 3 --branch-repo evil/x', 'gh issue transfer 3 evil/x', 'gh issue delete 3', 'gh pr lock 3']) blocked(c);

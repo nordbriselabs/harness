@@ -16,6 +16,7 @@ const MAX_PAGES = 50;
 export const DIFF_CAP = 2 * 1024 * 1024;
 const ANNOTATIONS_MAX = 50;
 const MESSAGE_MAX = 500;
+const NAME_MAX = 200;
 const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
 
 const USAGE = `usage: gh-read.mjs <kind> [args]
@@ -224,7 +225,7 @@ async function checksOf(base, sha, read) {
     for (const r of data.check_runs) {
       if (!isObject(r) || !Number.isInteger(r.id)) throw new Error('unexpected type for check run id');
       if (r.conclusion !== null && typeof r.conclusion !== 'string') throw new Error('unexpected type for conclusion');
-      runs.push({ id: r.id, name: str(r.name, 'name'), status: str(r.status, 'status'), conclusion: r.conclusion });
+      runs.push({ id: r.id, name: str(r.name, 'name').slice(0, NAME_MAX), status: str(r.status, 'status'), conclusion: r.conclusion });
     }
     if (data.check_runs.length < PAGE_SIZE || runs.length >= data.total_count) break;
   }
@@ -234,11 +235,12 @@ async function checksOf(base, sha, read) {
     if (!Array.isArray(list)) throw new Error('unexpected annotations shape');
     const annotations = list.slice(0, ANNOTATIONS_MAX).map((a) => {
       if (!isObject(a) || !Number.isInteger(a.start_line)) throw new Error('unexpected annotation shape');
-      return { path: str(a.path, 'path'), start_line: a.start_line, message: str(a.message, 'message').slice(0, MESSAGE_MAX) };
+      return { path: str(a.path, 'path').slice(0, NAME_MAX), start_line: a.start_line, message: str(a.message, 'message').slice(0, MESSAGE_MAX) };
     });
     failures.push({ name: r.name, annotations });
   }
-  return { sha, pending: runs.some((r) => r.status !== 'completed'), runs, failures };
+  // No runs yet (CI not started or not registered) counts as running, never as green.
+  return { sha, none: runs.length === 0, pending: runs.length === 0 || runs.some((r) => r.status !== 'completed'), runs, failures };
 }
 
 /** @param {string[]} args @returns {string|null} query string or null on bad usage */
@@ -311,6 +313,11 @@ export async function main(argv, deps = {}) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  // A reader that stops early (| head) closes the pipe: exit quietly instead of crashing.
+  process.stdout.on('error', (err) => {
+    if (/** @type {any} */ (err)?.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
   const r = await main(process.argv.slice(2));
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);
