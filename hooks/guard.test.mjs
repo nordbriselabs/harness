@@ -452,7 +452,18 @@ describe('fix round 1', () => {
   it('R7: the MCP check ignores case', () => {
     assert.equal(call('mcp__GitHub__merge_pull_request', {}).allow, false);
     assert.equal(call('MCP__github__merge_pull_request', {}).allow, false);
-    assert.ok(new RegExp('^[Mm][Cc][Pp]__.*[Gg][Ii][Tt][Hh][Uu][Bb].*__').test('mcp__GITHUB__x'));
+    assert.ok(new RegExp('^[Mm][Cc][Pp]__').test('MCP__GITHUB__x'));
+  });
+
+  it('non-GitHub MCP tools are switched off in autonomous runs', () => {
+    const reason = 'MCP tools are switched off in autonomous runs; use bin/gh-read.mjs and bin/gh-write.mjs.';
+    for (const name of ['mcp__claude-code-remote__create_trigger', 'mcp__claude-code-remote__send_later', 'mcp__Claude_Docs__batch', 'MCP__Claude_Docs__batch']) {
+      const v = call(name, {});
+      assert.equal(v.allow, false, name);
+      assert.equal(v.reason, reason, name);
+    }
+    const inactive = makeDeps({ env: {} });
+    assert.equal(decide({ tool_name: 'mcp__claude-code-remote__create_trigger', tool_input: {} }, inactive).allow, true);
   });
 
   it('C1: # and trailing / do not defeat merge and comment-edit blocks', () => {
