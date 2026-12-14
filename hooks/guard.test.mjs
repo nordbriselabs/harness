@@ -300,7 +300,7 @@ describe('web and MCP', () => {
   it('allows only get_file_contents on origin; PR diffs and files go through gh-read diff (author rule)', () => {
     const origin = { owner: 'o', repo: 'r' };
     assert.equal(mcp('get_file_contents', { ...origin, path: 'src/a.ts' }).allow, true);
-    for (const ref of ['main', 'claude/x', 'a'.repeat(40), 'refs/heads/main']) {
+    for (const ref of ['main', 'claude/x', 'refs/heads/main', 'release-1.2']) {
       assert.equal(mcp('get_file_contents', { ...origin, path: 'a', ref }).allow, true, ref);
     }
     for (const n of ['get_pull_request_files', 'get_pull_request_diff', 'get_pull_request_status']) {
@@ -312,7 +312,11 @@ describe('web and MCP', () => {
   });
   it('denies get_file_contents at a pull request ref', () => {
     const origin = { owner: 'o', repo: 'r', path: 'README.md' };
-    for (const input of [{ ref: 'refs/pull/99/head' }, { ref: 'pull/99/head' }, { ref: 'REFS/PULL/99/merge' }, { sha: 'refs/pull/99/head' }, { ref: 5 }]) {
+    for (const input of [
+      { ref: 'refs/pull/99/head' }, { ref: 'pull/99/head' }, { ref: 'REFS/PULL/99/merge' }, { sha: 'refs/pull/99/head' }, { ref: 5 },
+      { branch: 'refs/pull/99/head' }, { branch: 'main' }, { sha: 'a'.repeat(40) }, { ref: 'a'.repeat(40) }, { ref: 'abc1234' },
+      { ref: 'refs/tags/v1' }, { ref: 'main..x' }, { ref: '-x' }, { ref: '' }, { extra: 1 },
+    ]) {
       assert.equal(mcp('get_file_contents', { ...origin, ...input }).allow, false, JSON.stringify(input));
     }
   });
@@ -1143,15 +1147,55 @@ describe('GitHub porcelain is replaced by gh-read.mjs and gh-write.mjs (GraphQL/
     allowed('gh api "repos/o/r/contents/README.md?ref=main"');
     allowed('gh api "repos/o/r/contents/README.md?ref=claude/x"');
   });
-  it('denies git fetch of pull request refs and bare SHAs', () => {
+  it('git fetch is an allowlist: origin and plain branch names only', () => {
     for (const c of [
       'git fetch origin refs/pull/99/head', 'git fetch origin pull/99/head:x', 'git fetch origin +refs/pull/99/head:refs/remotes/pr',
       'git fetch origin REFS/PULL/99/head', `git fetch origin ${'a'.repeat(40)}`, 'git fetch origin abc1234',
+      "git fetch origin 'refs/*:refs/x/*'", "git fetch origin '+refs/*:refs/remotes/x/*'", "git fetch origin 'refs/p*/99/head:refs/x'",
+      `git fetch origin ${'a'.repeat(40)}:refs/x`, `git fetch origin +${'a'.repeat(40)}`, 'git fetch origin main:main', 'git fetch origin +main',
+      'git fetch origin refs/tags/v1', 'git fetch origin refs/remotes/x', 'git fetch origin main..x', 'git fetch origin -p',
+      'git fetch --prune origin', 'git fetch origin main --depth=1', 'git fetch main', 'git fetch origin .main', 'git fetch origin pull/9/head',
     ]) {
       blocked(c);
     }
-    allowed('git fetch origin main');
-    allowed('git fetch origin claude/12-login');
+    for (const c of ['git fetch', 'git fetch origin', 'git fetch origin main', 'git fetch origin claude/12-login', 'git fetch origin main claude/x', 'git fetch origin refs/heads/main']) {
+      allowed(c);
+    }
+  });
+  it('gh api git refs: only heads/ and tags/', () => {
+    for (const c of ['gh api repos/o/r/git/ref/pull/99/head', 'gh api repos/o/r/git/refs/pull/99/head', 'gh api repos/o/r/git/ref/remotes/x', 'gh api repos/o/r/git/refs/notes/x']) {
+      blocked(c);
+    }
+    for (const c of ['gh api repos/o/r/git/ref/heads/main', 'gh api repos/o/r/git/refs/heads/claude/x', 'gh api repos/o/r/git/refs/tags/v1', 'gh api repos/o/r/git/ref/tags/v1']) {
+      allowed(c);
+    }
+  });
+  it('gh api contents: ref only as a branch name, or absent', () => {
+    for (const c of [
+      `gh api "repos/o/r/contents/a.md?ref=${'a'.repeat(40)}"`, 'gh api "repos/o/r/contents/a.md?ref=abc1234"', 'gh api "repos/o/r/contents/a.md?ref=refs/tags/v1"',
+      'gh api "repos/o/r/contents/a.md?x=1&ref=main..b"', `gh api -X GET repos/o/r/contents/a.md -f ref=${'b'.repeat(40)}`,
+      'gh api -X GET repos/o/r/contents/a.md -F ref=@/tmp/f', 'gh api "repos/o/r/contents/a.md?ref="',
+    ]) {
+      blocked(c);
+    }
+    for (const c of [
+      'gh api repos/o/r/contents/a.md', 'gh api "repos/o/r/contents/a.md?ref=main"', 'gh api "repos/o/r/contents/docs/a.md?ref=claude/12-x"',
+      'gh api -X GET repos/o/r/contents/a.md -f ref=main', 'gh api "repos/{owner}/{repo}/milestones?state=all"',
+    ]) {
+      allowed(c);
+    }
+  });
+  it('gh api GET never sends a field from a file', () => {
+    blocked('gh api -X GET repos/o/r/milestones -F state=@/tmp/f');
+    blocked('gh api -X GET repos/o/r/branches -F x=@/tmp/f');
+  });
+  it('the commands the prompts use still pass', () => {
+    for (const c of [
+      'git fetch origin', 'git switch claude/fix-1', 'git switch -c claude/12-x origin/main', 'git merge --no-edit origin/main',
+      'gh api "repos/{owner}/{repo}/milestones?state=all"', 'git log --oneline --since=2026-12-01 origin/main',
+    ]) {
+      allowed(c);
+    }
   });
   it('denies other issue and PR subcommands too', () => {
     for (const c of ['gh issue develop 3', 'gh issue develop 3 --branch-repo evil/x', 'gh issue transfer 3 evil/x', 'gh issue delete 3', 'gh pr lock 3']) blocked(c);
