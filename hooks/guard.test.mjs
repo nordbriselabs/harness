@@ -78,7 +78,7 @@ describe('allowed commands', () => {
     'node .claude/harness/bin/gh-read.mjs checks 3',
     'node .claude/harness/bin/gh-write.mjs comment 3 --body-file /tmp/c.md',
     'gh auth status',
-    'gh api repos/o/r/pulls/3/files',
+    'gh api repos/o/r/branches',
     'gh api repos/o/r/commits/abc/check-runs',
     'gh api -X POST repos/o/r/issues/3/labels -f "labels[]=prio"',
     'gh api repos/o/r/issues/3/comments -F body=@/tmp/comment.md',
@@ -297,19 +297,29 @@ describe('web and MCP', () => {
     }
     assert.equal(mcp('create_pull_request_review', { event: 'APPROVE' }).allow, false);
   });
-  it('allows only code reads on origin: diffs, files, PR status and file contents', () => {
+  it('allows only get_file_contents on origin; PR diffs and files go through gh-read diff (author rule)', () => {
     const origin = { owner: 'o', repo: 'r' };
-    for (const n of ['get_pull_request_files', 'get_pull_request_diff', 'get_file_contents']) {
-      assert.equal(mcp(n, origin).allow, true, n);
+    assert.equal(mcp('get_file_contents', { ...origin, path: 'src/a.ts' }).allow, true);
+    for (const ref of ['main', 'claude/x', 'a'.repeat(40), 'refs/heads/main']) {
+      assert.equal(mcp('get_file_contents', { ...origin, path: 'a', ref }).allow, true, ref);
     }
-    for (const method of ['get_diff', 'get_files', 'get_status']) {
-      assert.equal(mcp('pull_request_read', { ...origin, method }).allow, true, method);
-      assert.equal(mcp('pull_request_read', { owner: 'evil', repo: 'x', method }).allow, false, method);
-      assert.equal(mcp('pull_request_read', { method }).allow, false, method);
+    for (const n of ['get_pull_request_files', 'get_pull_request_diff', 'get_pull_request_status']) {
+      assert.equal(mcp(n, { ...origin, pullNumber: 99 }).allow, false, n);
     }
-    for (const method of ['get', 'get_comments', 'get_reviews', 'get_review_comments', '', 'GET_DIFF']) {
-      assert.equal(mcp('pull_request_read', { ...origin, method }).allow, false, method);
+    for (const method of ['get_diff', 'get_files', 'get_status', 'get', 'get_comments', '']) {
+      assert.equal(mcp('pull_request_read', { ...origin, method, pullNumber: 99 }).allow, false, method);
     }
+  });
+  it('denies get_file_contents at a pull request ref', () => {
+    const origin = { owner: 'o', repo: 'r', path: 'README.md' };
+    for (const input of [{ ref: 'refs/pull/99/head' }, { ref: 'pull/99/head' }, { ref: 'REFS/PULL/99/merge' }, { sha: 'refs/pull/99/head' }, { ref: 5 }]) {
+      assert.equal(mcp('get_file_contents', { ...origin, ...input }).allow, false, JSON.stringify(input));
+    }
+  });
+  it('denies MCP renames of issues and PRs (allowlist)', () => {
+    assert.equal(mcp('update_issue', { owner: 'o', repo: 'r', issue_number: 1, title: 'x' }).allow, false);
+    assert.equal(mcp('issue_write', { method: 'update', owner: 'o', repo: 'r', issue_number: 1, title: 'x' }).allow, false);
+    assert.equal(mcp('update_pull_request', { owner: 'o', repo: 'r', pullNumber: 1, title: 'x' }).allow, false);
   });
   it('denies every GitHub MCP write and points to gh-write.mjs', () => {
     const origin = { owner: 'o', repo: 'r' };
@@ -456,8 +466,8 @@ describe('fix round 1', () => {
     blocked('gh api -Z repos/o/r/commits');
     blocked('gh api --unknown repos/o/r/commits');
     blocked('gh api -i repos/o/r/commits');
-    allowed("gh api repos/o/r/pulls/3/files --jq '.[].filename'"); // C1 (round 5): globs only quoted
-    blocked('gh api repos/o/r/pulls/3/files --jq .[].filename');
+    allowed("gh api repos/o/r/branches --jq '.[].name'"); // C1 (round 5): globs only quoted
+    blocked('gh api repos/o/r/branches --jq .[].name');
   });
 
   it('C3: heredoc tricks do not hide commands', () => {
@@ -481,7 +491,7 @@ describe('fix round 1', () => {
       'gh api repos/o/r/milestones', 'gh api repos/o/r/milestones/2', 'gh api repos/o/r/labels', 'gh api repos/o/r/contents/src/a.ts',
       'gh api repos/o/r/branches', 'gh api repos/o/r/branches/main', 'gh api repos/o/r/check-runs/5', 'gh api repos/o/r/check-suites/5',
       'gh api repos/o/r/git/refs/heads/main', 'gh api repos/o/r/git/ref/heads/main', 'gh api user --jq .login',
-      'gh api "repos/{owner}/{repo}/pulls/3/files"', // B1: braces only inside quotes
+      'gh api "repos/{owner}/{repo}/milestones/3"', // B1: braces only inside quotes
     ]) {
       allowed(c);
     }
@@ -1004,7 +1014,7 @@ describe('final review fixes', () => {
     it('denies any GitHub MCP call aimed at another repository', () => {
       assert.equal(mcp('get_pull_request_diff', { owner: 'evil', repo: 'x', pullNumber: 3 }).allow, false);
       assert.equal(mcp('list_branches', { owner: 'evil', repo: 'x' }).allow, false);
-      assert.equal(mcp('get_pull_request_diff', { owner: 'o', repo: 'r', pullNumber: 3 }).allow, true);
+      assert.equal(mcp('get_file_contents', { owner: 'evil', repo: 'x', path: 'a' }).allow, false);
     });
   });
 
@@ -1109,6 +1119,39 @@ describe('GitHub porcelain is replaced by gh-read.mjs and gh-write.mjs (GraphQL/
       assert.match(blocked(c), /gh-write\.mjs (issue-close|pr-close)/, c);
     }
     allowed('gh api -X PATCH repos/o/r/milestones/2 -f state=closed');
+  });
+  it('denies renaming issues and PRs with gh api (the stop relies on the Autopilot title)', () => {
+    for (const c of [
+      'gh api -X PATCH repos/o/r/issues/1 -f title=x', 'gh api -X POST repos/o/r/issues/1 -f title=x', 'gh api repos/o/r/issues/1 -f title=x',
+      'gh api -X PATCH repos/o/r/pulls/1 -f title=x', 'gh api -X PATCH repos/o/r/issues/1 -F title=x -f milestone=2',
+    ]) {
+      assert.match(blocked(c), /never rename issues or PRs/, c);
+    }
+    allowed('gh api repos/o/r/issues -f title=t -f body=b');
+    allowed('gh api -X PATCH repos/o/r/milestones/2 -f title=v2');
+  });
+  it('denies reads of pull request code outside gh-read diff', () => {
+    for (const c of [
+      'gh api repos/o/r/pulls/99/files', 'gh api repos/o/r/pulls/99/files --jq .[].filename',
+      'gh api "repos/o/r/contents/README.md?ref=refs/pull/99/head"', 'gh api "repos/o/r/contents/README.md?ref=pull/99/head"',
+      'gh api "repos/o/r/contents/README.md?ref=refs%2Fpull%2F99%2Fhead"', 'gh api repos/o/r/git/refs/pull/99/head',
+      'gh api repos/o/r/commits/refs/pull/99/head/check-runs', 'gh api -X GET repos/o/r/contents/README.md -f ref=refs/pull/99/head',
+      'gh api "repos/o/r/contents/a?REF=Refs/Pull/9/head"',
+    ]) {
+      blocked(c);
+    }
+    allowed('gh api "repos/o/r/contents/README.md?ref=main"');
+    allowed('gh api "repos/o/r/contents/README.md?ref=claude/x"');
+  });
+  it('denies git fetch of pull request refs and bare SHAs', () => {
+    for (const c of [
+      'git fetch origin refs/pull/99/head', 'git fetch origin pull/99/head:x', 'git fetch origin +refs/pull/99/head:refs/remotes/pr',
+      'git fetch origin REFS/PULL/99/head', `git fetch origin ${'a'.repeat(40)}`, 'git fetch origin abc1234',
+    ]) {
+      blocked(c);
+    }
+    allowed('git fetch origin main');
+    allowed('git fetch origin claude/12-login');
   });
   it('denies other issue and PR subcommands too', () => {
     for (const c of ['gh issue develop 3', 'gh issue develop 3 --branch-repo evil/x', 'gh issue transfer 3 evil/x', 'gh issue delete 3', 'gh pr lock 3']) blocked(c);

@@ -14,7 +14,8 @@
  * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), no gh issue/pr/run
  * porcelain (GraphQL and Actions are blocked in cloud sessions; writes go through bin/gh-write.mjs). Edit/Write
  * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off. GitHub MCP
- * tools are an allowlist of code reads on origin; every MCP write is denied.
+ * tools allow only get_file_contents on origin; every MCP write is denied. PR code by anyone is read
+ * only through gh-read.mjs diff (author rule): no pull refs, PR files or fetches by SHA.
  *
  * Accepted limit: an allowed program that runs a file (`node x.mjs`, `npm test`, `./script`,
  * project scripts) can do anything that file does. This is layer 2: it stops accidents and naive
@@ -55,6 +56,9 @@ const HAS_EXPANSION = /[$`]/;
 const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (author filter).';
 const NO_MERGE = 'agents never merge; the orchestrator enqueues reviewed PRs through bin/enqueue.mjs.';
 const NOT_ALLOWED = 'is not on the harness command allowlist';
+const PR_CODE = 'pull request code is read only through node .claude/harness/bin/gh-read.mjs diff <n> (author rule); no pull refs, PR files or fetches by SHA.';
+/** A pull request ref in any spelling the API or git accepts (refs/pull/…, ref=pull/…). */
+const PULL_REF = /refs\/pull\/|ref=pull\//i;
 const USE_REST_TOOLS = 'GraphQL/Actions are blocked in cloud sessions; use bin/gh-write.mjs (writes) or bin/gh-read.mjs (reads).';
 const PORCELAIN_WRITES = new Set(['create', 'comment', 'close', 'edit', 'reopen', 'ready', 'update-branch', 'checkout']);
 /** The founder's control labels: agents may add them, never remove, rename or replace them. */
@@ -667,6 +671,8 @@ function checkGit(args, ctx) {
       return checkPush(rest, ctx.cwd, ctx.deps);
     case 'fetch': {
       if (rest.some((a) => /^-u/.test(a))) return deny('git fetch -u is not allowed.');
+      // Pull request refs and bare SHAs can be code by strangers (fork PRs); read PR code with gh-read.mjs diff <n>.
+      if (rest.some((a) => /pull\//i.test(a) || /^[0-9a-f]{7,40}$/i.test(a))) return deny(PR_CODE);
       const remote = rest.find((a) => !a.startsWith('-'));
       const all = rest.some((a) => longOption(a, ['--all', '--multiple']));
       return all || (remote !== undefined && remote !== 'origin') ? deny('git fetch only from origin: git fetch origin [branch].') : ALLOW;
@@ -915,7 +921,7 @@ function parseApi(args) {
 const R = 'repos/[^/]+/[^/]+';
 /** GET endpoints agents may read directly (F4); everything else may carry text by other people. */
 const READABLE = [
-  `${R}`, `${R}/pulls/\\d+/files`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
+  `${R}`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
   `${R}/check-suites/\\d+`, `${R}/milestones`,
   `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/.+`,
 ].map((p) => new RegExp(`^${p}$`, 'i'));
@@ -928,6 +934,15 @@ function checkApi(args, ctx) {
   const { method: explicit, jq, positional, fields } = parsed;
   if (positional.length !== 1) return deny(`gh api takes exactly one endpoint; ${API_CANONICAL}.`);
   if (positional[0].includes('#')) return deny('gh api endpoints must not contain #.');
+  let decoded = positional[0];
+  try {
+    decoded = decodeURIComponent(positional[0]);
+  } catch {
+    // keep the raw text; the literal check below rejects % in the path
+  }
+  if (PULL_REF.test(positional[0]) || PULL_REF.test(decoded) || fields.some((f) => /^(refs\/)?pull\//i.test(f.value) || PULL_REF.test(f.value))) {
+    return deny(PR_CODE);
+  }
   const endpoint = positional[0].replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\/+/, '').split('?')[0];
   if (endpoint.endsWith('/')) return deny('gh api endpoints must not end with /.');
   const method = explicit ?? (fields.length > 0 ? 'POST' : 'GET');
@@ -956,6 +971,9 @@ function checkApi(args, ctx) {
   }
   if (/\/labels\/(on-hold|autopilot-stop)$/i.test(literal)) return deny(FOUNDER_CONTROL);
   if (/\/issues\/\d+\/labels$/i.test(literal) && method !== 'POST') return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
+  if (/\/(issues|pulls)\/\d+$/i.test(literal) && fields.some((f) => f.key === 'title')) {
+    return deny('agents never rename issues or PRs (the founder controls rely on titles such as Autopilot).');
+  }
   if (/\/(issues|pulls)\/\d+$/i.test(literal) && fields.some((f) => f.key === 'state')) {
     return deny('close issues only with node .claude/harness/bin/gh-write.mjs issue-close <n> and PRs with gh-write.mjs pr-close <n> (they keep founder-controlled items open).');
   }
@@ -1016,20 +1034,24 @@ function fileProblem(file, ctx) {
 // ---------------------------------------------------------------------------------------------
 
 /** The only GitHub MCP tools agents may call: code reads, on origin only. Writes go through bin/gh-write.mjs. */
-const MCP_CODE_TOOLS = new Set(['get_file_contents', 'get_pull_request_diff', 'get_pull_request_files']);
-const MCP_PR_READ_METHODS = new Set(['get_diff', 'get_files', 'get_status']);
+/** PR diffs and files are not here: they go through gh-read.mjs diff <n> with its author rule. */
+const MCP_CODE_TOOLS = new Set(['get_file_contents']);
 const MCP_WRITE = 'GitHub MCP writes are not allowed; use bin/gh-write.mjs.';
 const MCP_READ_SHAPE = /^(get|list|search|read)_|_read$/i;
 
 /** An allowlist: everything but the code reads above is denied. @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
 function checkMcp(tool, toolInput, deps) {
   const name = (tool.split('__').pop() ?? '').toLowerCase();
-  const codeRead = MCP_CODE_TOOLS.has(name) || (name === 'pull_request_read' && MCP_PR_READ_METHODS.has(String(toolInput.method ?? '')));
-  if (!codeRead) {
+  if (!MCP_CODE_TOOLS.has(name)) {
     if (MCP_READ_SHAPE.test(name)) {
-      return deny(`the GitHub MCP tool ${name} is not allowed; MCP reads are limited to diffs, files and file contents of origin. ${READ_VIA_GH_READ}`);
+      return deny(`the GitHub MCP tool ${name} is not allowed; MCP reads are limited to get_file_contents of origin; PR diffs come from gh-read.mjs diff <n>. ${READ_VIA_GH_READ}`);
     }
     return deny(MCP_WRITE);
+  }
+  for (const key of ['ref', 'sha']) {
+    const v = toolInput[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'string' || /pull\//i.test(v)) return deny(`get_file_contents ${key}: ${PR_CODE}`);
   }
   const problem = originProblem(toolInput.owner, toolInput.repo, deps);
   return problem ? deny(`GitHub MCP tools reach ${problem}`) : ALLOW;
