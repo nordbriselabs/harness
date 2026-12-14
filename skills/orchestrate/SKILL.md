@@ -37,10 +37,11 @@ enqueue or close them. For each other bot PR on a `claude/` branch, oldest first
    `enqueue.mjs` put it in the merge queue at the reviewed head and nothing has pushed to
    it since: skip it. Otherwise read `gh-read.mjs comments <n>`. Fix rounds so far =
    the highest N in bot comments starting with `<!-- fix-round: N -->`.
-2. `gh pr checks <n>`. Checks still running: leave the PR for the next run.
+2. `gh-read.mjs checks <n>`. `pending: true` (no checks yet counts as running): leave the
+   PR for the next run.
 3. Never update a branch only because it is behind main: the merge queue tests every PR
-   against the latest main. Only on `conflicts: true` run `gh pr update-branch <n>` (it
-   merges; never rebase) and leave the PR for the next run. If it fails, do a fix round for
+   against the latest main. Only on `conflicts: true` run `gh-write.mjs pr-update-branch <n>`
+   (it merges; never rebase) and leave the PR for the next run. If it fails, do a fix round for
    the merge.
 4. CI red: do a fix round with the failing checks.
 5. CI green: dispatch `reviewer` with the PR number. If it says the security-reviewer is
@@ -50,13 +51,13 @@ enqueue or close them. For each other bot PR on a `claude/` branch, oldest first
    - Findings: do a fix round with the findings.
 
 **Fix round.** If 3 rounds were done already: comment on the PR in German that it is
-closed after 3 fix rounds and why, `gh pr close <n>`, and dispatch `planner` to cut the
+closed after 3 fix rounds and why, `gh-write.mjs pr-close <n>`, and dispatch `planner` to cut the
 issue smaller into new issues. Otherwise post a comment whose first line is
 `<!-- fix-round: N -->` (N = rounds so far + 1) and a German line on what gets fixed, then
 dispatch `implementer` with the PR number and the findings or failing checks. When it
 reports back, go through items 2 to 5 once more for this PR.
 
-All comments go through a temp file: `gh pr comment <n> --body-file /tmp/<file>`.
+All comments go through a temp file: `node .claude/harness/bin/gh-write.mjs comment <n> --body-file /tmp/<file>`.
 
 ## Step 2: Milestones
 
@@ -73,7 +74,7 @@ working tree). Handle each new PR right away as in step 1, items 2 to 5.
 
 ## Step 4: Dependabot PRs
 
-For each `dependabot[bot]` PR: `gh pr checks <n>`, then dispatch `reviewer` and
+For each `dependabot[bot]` PR: `gh-read.mjs checks <n>`, then dispatch `reviewer` and
 `security-reviewer`. Both clean at the head SHA and CI green: run
 `node .claude/harness/bin/enqueue.mjs <n> <sha>`.
 Findings or red CI: no fix round (agents push only to `claude/` branches); list the PR and
@@ -82,7 +83,7 @@ the findings in the report and leave it open.
 ## Step 5: Report
 
 Write a short German report to a temp file and post it with
-`gh issue comment <A> --body-file /tmp/<file>`. Content: sync result and the state of an
+`node .claude/harness/bin/gh-write.mjs comment <A> --body-file /tmp/<file>`. Content: sync result and the state of an
 open sync PR (only mention it), PRs queued, refused
 (with reason), fixed or closed, new PRs and issues, milestone state, steps skipped and why,
 guard blocks, errors. No @-mentions and no push notification: pushes happen only in

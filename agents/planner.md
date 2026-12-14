@@ -14,7 +14,7 @@ milestone. Read issues and comments only with gh-read.
 
 Write it when the orchestrator asks (no proposal open and the current milestone is about 70 %
 done, or there is none). Write the body to a file in the temp directory, then
-`gh issue create --title "<title>" --label milestone-proposal --body-file <file>`.
+`node .claude/harness/bin/gh-write.mjs issue-create --title "<title>" --label milestone-proposal --body-file <file>`.
 In German, with exactly these sections:
 
 - **Ziel**: one or two sentences, measurable against `LEITLINIE.md`.
@@ -31,7 +31,7 @@ Leave out a section that has no content. Do not ask questions in the proposal; d
 founder agrees, corrects or stops it; silence means start.
 
 **Revision.** When the founder corrects a proposal, post the full revised proposal as a new
-comment on the same issue (`gh issue comment <n> --body-file <file>`). Its first line is
+comment on the same issue (`gh-write.mjs comment <n> --body-file <file>`). Its first line is
 exactly `<!-- revised-at: <ISO-8601 UTC> -->`, for example
 `<!-- revised-at: 2026-12-14T08:00:00Z -->`. The next line says in one sentence what changed.
 Bodies are never edited.
@@ -41,11 +41,12 @@ Bodies are never edited.
 - One issue = one PR-sized topic. If you cannot describe it as one small PR, split it.
 - Body in German: goal, acceptance criteria as a checklist, out of scope, and hints (files,
   ADRs) if known.
-- Create with `gh issue create --title "<title>" --label <feature|bug|chore> --body-file <file>`.
+- Create with `gh-write.mjs issue-create --title "<title>" --label <feature|bug|chore> --body-file <file>`.
 - Exactly one of `feature`, `bug`, `chore`. Add `prio` only for security fixes, data-loss bugs
   or blockers.
 - When the orchestrator reports a PR closed after 3 fix rounds, recut its issue into smaller
-  issues. Comment on the old issue which new issues replace it, then close it.
+  issues. Comment on the old issue which new issues replace it (`gh-write.mjs comment`), then
+  close it (`gh-write.mjs issue-close <n>`).
 - Ideas from the founder (`idea`) go into the next proposal; those that cross a hard limit
   go under **Abgelehnt (harte Grenzen)** (see `regeln.md`, When a hard limit is hit).
 

@@ -2,6 +2,9 @@
 // @ts-check
 // Filtered GitHub reads: the only way agents may read issue/PR/comment text.
 // Text from anyone except the founder and the bot is dropped (prompt-injection layer 1).
+// Kinds: issues, issue, comments, pulls, pull, reviews, review-comments, reactions,
+// comment-reactions, diff (raw PR diff, capped at 2 MB), checks (check runs and failure annotations
+// of the PR head). diff and checks follow the pull author rule (founder, bot, dependabot).
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -10,11 +13,17 @@ export const ALLOWED_AUTHORS = ['Waschndolos', 'nordbrise-agent'];
 const DEPENDABOT = 'dependabot[bot]';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 50;
+export const DIFF_CAP = 2 * 1024 * 1024;
+const ANNOTATIONS_MAX = 50;
+const MESSAGE_MAX = 500;
+const NAME_MAX = 200;
+const FAILED = new Set(['failure', 'timed_out', 'cancelled', 'action_required']);
 
 const USAGE = `usage: gh-read.mjs <kind> [args]
   issues [--label L] [--state S] [--milestone N]
   issue <n> | comments <n> | pulls | pull <n>
-  reviews <n> | review-comments <n> | reactions <n> | comment-reactions <comment-id>`;
+  reviews <n> | review-comments <n> | reactions <n> | comment-reactions <comment-id>
+  diff <n> | checks <n>`;
 
 /** @param {any} v */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -144,6 +153,16 @@ export function ghJson(endpoint) {
   }
 }
 
+/** Raw (non-JSON) response with an Accept header. @param {string} endpoint @param {string} accept */
+export function ghText(endpoint, accept) {
+  try {
+    return execFileSync('gh', ['api', '-H', `Accept: ${accept}`, endpoint], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (err) {
+    const status = /** @type {any} */ (err)?.status;
+    throw new Error(`gh api ${endpoint} failed (exit ${typeof status === 'number' ? status : 'unknown'})`);
+  }
+}
+
 export function originRepo() {
   try {
     return parseRemote(execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
@@ -163,6 +182,67 @@ const NUMBERED = {
   'comment-reactions': (n) => `issues/comments/${n}/reactions`,
 };
 
+/**
+ * The PR if its author may be read as code (founder, bot, dependabot), else null.
+ * @param {string} base @param {number} n @param {(e: string) => any} read
+ * @returns {Promise<{sha: string} | null>}
+ */
+async function readablePull(base, n, read) {
+  const pr = await read(`${base}/pulls/${n}`);
+  if (!isObject(pr)) throw new Error(`expected an object from ${base}/pulls/${n}`);
+  const login = isObject(pr.user) ? pr.user.login : undefined;
+  if (typeof login !== 'string' || ![...ALLOWED_AUTHORS, DEPENDABOT].some((a) => sameLogin(a, login))) return null;
+  if (!isObject(pr.head) || typeof pr.head.sha !== 'string' || !/^[0-9a-f]{40}$/.test(pr.head.sha)) throw new Error('unexpected type for head');
+  return { sha: pr.head.sha };
+}
+
+/** At most DIFF_CAP bytes, cut on a UTF-8 boundary, plus a final marker line when cut. @param {string} text */
+function capDiff(text) {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= DIFF_CAP) return text;
+  let end = DIFF_CAP;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return `${buf.subarray(0, end).toString('utf8')}\n[diff truncated]\n`;
+}
+
+/** @param {any} v @param {string} field */
+function str(v, field) {
+  if (typeof v !== 'string') throw new Error(`unexpected type for ${field}`);
+  return v;
+}
+
+/**
+ * Check runs of a commit and the annotations of failed runs, reduced to fixed fields.
+ * @param {string} base @param {string} sha @param {(e: string) => any} read
+ */
+async function checksOf(base, sha, read) {
+  /** @type {{id: number, name: string, status: string, conclusion: string | null}[]} */
+  const runs = [];
+  for (let page = 1; ; page++) {
+    if (page > MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages of check runs`);
+    const data = await read(`${base}/commits/${sha}/check-runs?per_page=${PAGE_SIZE}&page=${page}`);
+    if (!isObject(data) || !Array.isArray(data.check_runs) || !Number.isInteger(data.total_count)) throw new Error('unexpected check-runs shape');
+    for (const r of data.check_runs) {
+      if (!isObject(r) || !Number.isInteger(r.id)) throw new Error('unexpected type for check run id');
+      if (r.conclusion !== null && typeof r.conclusion !== 'string') throw new Error('unexpected type for conclusion');
+      runs.push({ id: r.id, name: str(r.name, 'name').slice(0, NAME_MAX), status: str(r.status, 'status'), conclusion: r.conclusion });
+    }
+    if (data.check_runs.length < PAGE_SIZE || runs.length >= data.total_count) break;
+  }
+  const failures = [];
+  for (const r of runs.filter((x) => x.conclusion !== null && FAILED.has(x.conclusion))) {
+    const list = await read(`${base}/check-runs/${r.id}/annotations?per_page=${ANNOTATIONS_MAX}`);
+    if (!Array.isArray(list)) throw new Error('unexpected annotations shape');
+    const annotations = list.slice(0, ANNOTATIONS_MAX).map((a) => {
+      if (!isObject(a) || !Number.isInteger(a.start_line)) throw new Error('unexpected annotation shape');
+      return { path: str(a.path, 'path').slice(0, NAME_MAX), start_line: a.start_line, message: str(a.message, 'message').slice(0, MESSAGE_MAX) };
+    });
+    failures.push({ name: r.name, annotations });
+  }
+  // No runs yet (CI not started or not registered) counts as running, never as green.
+  return { sha, none: runs.length === 0, pending: runs.length === 0 || runs.some((r) => r.status !== 'completed'), runs, failures };
+}
+
 /** @param {string[]} args @returns {string|null} query string or null on bad usage */
 function issuesQuery(args) {
   /** @type {Record<string, string>} */
@@ -180,7 +260,7 @@ function issuesQuery(args) {
 
 /**
  * @param {string[]} argv
- * @param {{ghJson?: (e: string) => any, remote?: () => string|null}} [deps]
+ * @param {{ghJson?: (e: string) => any, ghText?: (e: string, accept: string) => any, remote?: () => string|null}} [deps]
  * @returns {Promise<{code: number, stdout: string, stderr: string}>}
  */
 export async function main(argv, deps = {}) {
@@ -196,6 +276,9 @@ export async function main(argv, deps = {}) {
   } else if (kind === 'pulls') {
     if (rest.length) return bad();
     path = 'pulls?state=open';
+  } else if (kind === 'diff' || kind === 'checks') {
+    if (rest.length !== 1 || !/^[1-9]\d*$/.test(rest[0])) return bad();
+    path = `pulls/${rest[0]}`;
   } else if (kind in NUMBERED && Object.hasOwn(NUMBERED, kind)) {
     if (rest.length !== 1 || !/^[1-9]\d*$/.test(rest[0])) return bad();
     path = NUMBERED[kind](Number(rest[0]));
@@ -207,6 +290,15 @@ export async function main(argv, deps = {}) {
   if (!repo) return { code: 1, stdout: '', stderr: 'gh-read: cannot determine repo from git remote origin\n' };
   const endpoint = `repos/${repo}/${path}`;
   try {
+    if (kind === 'diff' || kind === 'checks') {
+      const base = `repos/${repo}`;
+      const pr = await readablePull(base, Number(rest[0]), read);
+      if (pr === null) return { code: 0, stdout: 'null\n', stderr: '' };
+      if (kind === 'checks') return { code: 0, stdout: `${JSON.stringify(await checksOf(base, pr.sha, read), null, 2)}\n`, stderr: '' };
+      const text = await (deps.ghText ?? ghText)(endpoint, 'application/vnd.github.diff');
+      if (typeof text !== 'string') throw new Error(`expected text from ${endpoint}`);
+      return { code: 0, stdout: capDiff(text), stderr: '' };
+    }
     if (kind === 'issue' || kind === 'pull') {
       const data = await read(endpoint);
       if (!isObject(data)) throw new Error(`expected an object from ${endpoint}`);
@@ -221,6 +313,11 @@ export async function main(argv, deps = {}) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  // A reader that stops early (| head) closes the pipe: exit quietly instead of crashing.
+  process.stdout.on('error', (err) => {
+    if (/** @type {any} */ (err)?.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
   const r = await main(process.argv.slice(2));
   process.stdout.write(r.stdout);
   process.stderr.write(r.stderr);

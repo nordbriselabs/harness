@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { ALLOWED_AUTHORS, fetchAll, filterItems, main, parseRemote } from './gh-read.mjs';
+import { ALLOWED_AUTHORS, DIFF_CAP, fetchAll, filterItems, main, parseRemote } from './gh-read.mjs';
 
 const item = (login, extra = {}) => ({ number: 1, title: 't', body: 'b', user: login === null ? undefined : { login }, ...extra });
 
@@ -239,6 +239,138 @@ describe('main', () => {
   });
 });
 
+describe('diff', () => {
+  const SHA = 'c'.repeat(40);
+  const pr = (login) => ({ number: 4, user: { login }, head: { sha: SHA, ref: 'claude/x' } });
+  const run = async (login, text) => {
+    const calls = [];
+    const r = await main(['diff', '4'], {
+      remote: () => 'o/r',
+      ghJson: async (ep) => { calls.push(['json', ep]); return pr(login); },
+      ghText: async (ep, accept) => { calls.push(['text', ep, accept]); return text; },
+    });
+    return { ...r, calls };
+  };
+  it('prints the raw diff for allowed authors and dependabot', async () => {
+    for (const login of ['Waschndolos', 'nordbrise-agent', 'dependabot[bot]']) {
+      const r = await run(login, 'diff --git a/x b/x\n+1\n');
+      assert.deepEqual([r.code, r.stdout], [0, 'diff --git a/x b/x\n+1\n'], login);
+      assert.deepEqual(r.calls, [['json', 'repos/o/r/pulls/4'], ['text', 'repos/o/r/pulls/4', 'application/vnd.github.diff']]);
+    }
+  });
+  it('gives the pull refusal (null) for other authors and never fetches the diff', async () => {
+    const r = await run('fremder', 'EVIL');
+    assert.deepEqual([r.code, r.stdout.trim()], [0, 'null']);
+    assert.equal(r.calls.length, 1);
+  });
+  it('caps the output at 2 MB with a final truncation line', async () => {
+    assert.equal(DIFF_CAP, 2 * 1024 * 1024);
+    const r = await run('nordbrise-agent', `${'x'.repeat(DIFF_CAP - 1)}äyyyy`);
+    assert.equal(r.code, 0);
+    assert.ok(r.stdout.endsWith('\n[diff truncated]\n'));
+    const kept = r.stdout.slice(0, -'\n[diff truncated]\n'.length);
+    assert.equal(kept, 'x'.repeat(DIFF_CAP - 1));
+    const exact = await run('nordbrise-agent', 'x'.repeat(DIFF_CAP));
+    assert.equal(exact.stdout, 'x'.repeat(DIFF_CAP));
+  });
+  it('fails with exit 1 when the diff read fails', async () => {
+    const r = await main(['diff', '4'], { remote: () => 'o/r', ghJson: async () => pr('nordbrise-agent'), ghText: async () => { throw new Error('gh api x failed (exit 1)'); } });
+    assert.deepEqual([r.code, r.stdout], [1, '']);
+  });
+});
+
+describe('checks', () => {
+  const SHA = 'd'.repeat(40);
+  const pr = (login = 'nordbrise-agent', sha = SHA) => ({ number: 4, user: { login }, head: { sha, ref: 'claude/x' } });
+  const runEntry = (id, status, conclusion, name = `job${id}`) => ({ id, name, status, conclusion, output: { text: 'x' }, app: {} });
+  const setup = (routes, login, sha) => {
+    const calls = [];
+    const ghJson = async (ep) => {
+      calls.push(ep);
+      if (ep === 'repos/o/r/pulls/4') return pr(login, sha);
+      for (const [prefix, v] of Object.entries(routes)) if (ep.startsWith(prefix)) return typeof v === 'function' ? v(ep) : v;
+      throw new Error(`gh api ${ep} failed (exit 1)`);
+    };
+    return { calls, deps: { remote: () => 'o/r', ghJson, ghText: async () => '' } };
+  };
+  it('summarises runs and failures with up to 50 annotations each', async () => {
+    const annotations = Array.from({ length: 60 }, (_, i) => ({ path: `src/${i}.js`, start_line: i + 1, message: i === 0 ? 'm'.repeat(600) : 'bad', raw_details: 'x' }));
+    const { calls, deps } = setup({
+      [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: 4, check_runs: [runEntry(1, 'completed', 'success'), runEntry(2, 'completed', 'failure'), runEntry(3, 'in_progress', null), runEntry(4, 'completed', 'timed_out')] },
+      'repos/o/r/check-runs/2/annotations': annotations,
+      'repos/o/r/check-runs/4/annotations': [],
+    });
+    const r = await main(['checks', '4'], deps);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.sha, SHA);
+    assert.equal(out.pending, true);
+    assert.deepEqual(out.runs[0], { id: 1, name: 'job1', status: 'completed', conclusion: 'success' });
+    assert.equal(out.runs.length, 4);
+    assert.deepEqual(out.failures.map((f) => f.name), ['job2', 'job4']);
+    assert.equal(out.failures[0].annotations.length, 50);
+    assert.deepEqual(Object.keys(out.failures[0].annotations[1]).sort(), ['message', 'path', 'start_line']);
+    assert.equal(out.failures[0].annotations[0].message.length, 500);
+    assert.ok(calls.includes(`repos/o/r/commits/${SHA}/check-runs?per_page=100&page=1`));
+    assert.ok(calls.includes('repos/o/r/check-runs/2/annotations?per_page=50'));
+  });
+  it('reports no check runs as none and pending (CI not started yet)', async () => {
+    const { deps } = setup({ [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: 0, check_runs: [] } });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.deepEqual(out, { sha: SHA, none: true, pending: true, runs: [], failures: [] });
+  });
+  it('sets none false when runs exist, and caps run names and annotation paths at 200 chars', async () => {
+    const { deps } = setup({
+      [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: 1, check_runs: [runEntry(1, 'completed', 'failure', 'n'.repeat(300))] },
+      'repos/o/r/check-runs/1/annotations': [{ path: 'p'.repeat(300), start_line: 1, message: 'm' }],
+    });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.equal(out.none, false);
+    assert.equal(out.runs[0].name.length, 200);
+    assert.equal(out.failures[0].name.length, 200);
+    assert.equal(out.failures[0].annotations[0].path.length, 200);
+  });
+  it('treats failure, timed_out, cancelled and action_required as failures; pending false when all completed', async () => {
+    const kinds = ['failure', 'timed_out', 'cancelled', 'action_required', 'success', 'neutral', 'skipped'];
+    const { deps } = setup({
+      [`repos/o/r/commits/${SHA}/check-runs`]: { total_count: kinds.length, check_runs: kinds.map((c, i) => runEntry(i + 1, 'completed', c, c)) },
+      'repos/o/r/check-runs/': [],
+    });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.equal(out.pending, false);
+    assert.deepEqual(out.failures.map((f) => f.name), ['failure', 'timed_out', 'cancelled', 'action_required']);
+  });
+  it('pages through more than 100 check runs', async () => {
+    const all = Array.from({ length: 150 }, (_, i) => runEntry(i + 1, 'completed', 'success'));
+    const { calls, deps } = setup({
+      [`repos/o/r/commits/${SHA}/check-runs`]: (ep) => { const p = Number(/&page=(\d+)/.exec(ep)[1]); return { total_count: 150, check_runs: all.slice((p - 1) * 100, p * 100) }; },
+    });
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.equal(out.runs.length, 150);
+    assert.equal(calls.filter((c) => c.includes('check-runs?')).length, 2);
+  });
+  it('gives null for PRs by other authors without reading checks', async () => {
+    const { calls, deps } = setup({}, 'fremder');
+    const r = await main(['checks', '4'], deps);
+    assert.deepEqual([r.code, r.stdout.trim()], [0, 'null']);
+    assert.equal(calls.length, 1);
+  });
+  it('fails closed on unexpected shapes', async () => {
+    for (const bad of [[], { check_runs: 'x' }, { total_count: 1, check_runs: [{ id: 'x', name: 'n', status: 'completed', conclusion: null }] }, { total_count: 1, check_runs: [{ id: 1, name: 2, status: 'completed', conclusion: null }] }]) {
+      const { deps } = setup({ [`repos/o/r/commits/${SHA}/check-runs`]: bad });
+      const r = await main(['checks', '4'], deps);
+      assert.deepEqual([r.code, r.stdout], [1, ''], JSON.stringify(bad));
+    }
+    const { deps } = setup({}, 'nordbrise-agent', 'not-a-sha');
+    assert.equal((await main(['checks', '4'], deps)).code, 1);
+  });
+  it('rejects bad usage', async () => {
+    for (const argv of [['checks'], ['checks', 'x'], ['diff'], ['diff', '1', '2'], ['diff', '01']]) {
+      assert.equal((await main(argv, { remote: () => 'o/r', ghJson: async () => ({}) })).code, 2, argv.join(' '));
+    }
+  });
+});
+
 describe('CLI process', () => {
   const script = fileURLToPath(new URL('./gh-read.mjs', import.meta.url));
   it('exits 1 with empty stdout when gh fails on page 2, using real execFileSync wiring', () => {
@@ -270,6 +402,19 @@ describe('CLI process', () => {
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /exit 4/);
     assert.doesNotMatch(r.stderr, /SECRETPAYLOAD/);
+  });
+  it('exits quietly when stdout is closed early (EPIPE)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghread-'));
+    const pr = JSON.stringify({ number: 4, user: { login: 'nordbrise-agent' }, head: { sha: 'e'.repeat(40), ref: 'claude/x' } });
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\nif [ "$2" = "-H" ]; then head -c 1500000 /dev/zero | tr '\\0' x; else echo '${pr}'; fi\n`);
+    writeFileSync(join(dir, 'git'), '#!/bin/sh\necho https://github.com/o/r.git\n');
+    chmodSync(join(dir, 'gh'), 0o755);
+    chmodSync(join(dir, 'git'), 0o755);
+    const sh = `{ "${process.execPath}" "${script}" diff 4 2>"${dir}/err"; echo $? >"${dir}/status"; } | head -c 10 >/dev/null`;
+    const r = spawnSync('sh', ['-c', sh], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(r.status, 0);
+    assert.equal(readFileSync(join(dir, 'err'), 'utf8'), '');
+    assert.equal(readFileSync(join(dir, 'status'), 'utf8').trim(), '0');
   });
   it('exits 2 on bad usage', () => {
     const r = spawnSync(process.execPath, [script, 'wat'], { encoding: 'utf8' });

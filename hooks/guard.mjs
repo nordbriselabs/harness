@@ -11,8 +11,11 @@
  * `$?`) and a list of programs with their allowed forms. Everything else is denied. git and gh
  * get their own allowlists: pushes only to `claude/…`, no merges (the orchestrator enqueues via bin/enqueue.mjs
  * instead), no releases, settings, secrets, reviews, comment or body edits, no direct reads of
- * issue and PR text (agents read it through bin/gh-read.mjs with its author filter). Edit/Write
- * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off.
+ * issue and PR text (agents read it through bin/gh-read.mjs with its author filter), no gh issue/pr/run
+ * porcelain (GraphQL and Actions are blocked in cloud sessions; writes go through bin/gh-write.mjs). Edit/Write
+ * never touch rule files, `.git/` or user configuration. WebFetch/WebSearch are off. GitHub MCP
+ * tools allow only get_file_contents on origin; every MCP write is denied. PR code by anyone is read
+ * only through gh-read.mjs diff (author rule): no pull refs, PR files or fetches by SHA.
  *
  * Accepted limit: an allowed program that runs a file (`node x.mjs`, `npm test`, `./script`,
  * project scripts) can do anything that file does. This is layer 2: it stops accidents and naive
@@ -53,6 +56,22 @@ const HAS_EXPANSION = /[$`]/;
 const READ_VIA_GH_READ = 'read issue and PR text only through bin/gh-read.mjs (author filter).';
 const NO_MERGE = 'agents never merge; the orchestrator enqueues reviewed PRs through bin/enqueue.mjs.';
 const NOT_ALLOWED = 'is not on the harness command allowlist';
+const PR_CODE = 'pull request code is read only through node .claude/harness/bin/gh-read.mjs diff <n> (author rule); no pull refs, PR files or fetches by SHA.';
+/** A pull request ref in any spelling the API or git accepts (refs/pull/…, ref=pull/…). */
+const PULL_REF = /refs\/pull\/|ref=pull\//i;
+
+/**
+ * A plain branch name: no globs, refspecs (`:`, leading `+`), `..`, pull refs, other ref namespaces
+ * (only `refs/heads/<name>`) and no hex-only names of 4–40 chars (those may be commit SHAs, also of fork PRs).
+ * @param {unknown} name
+ */
+function isBranchName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][\w./-]*$/.test(name) || name.includes('..')) return false;
+  if (/^[0-9a-f]{4,40}$/i.test(name) || /(^|\/)pull\//i.test(name)) return false;
+  return !/^refs\//i.test(name) || /^refs\/heads\/[A-Za-z0-9]/.test(name);
+}
+const USE_REST_TOOLS = 'GraphQL/Actions are blocked in cloud sessions; use bin/gh-write.mjs (writes) or bin/gh-read.mjs (reads).';
+const PORCELAIN_WRITES = new Set(['create', 'comment', 'close', 'edit', 'reopen', 'ready', 'update-branch', 'checkout']);
 /** The founder's control labels: agents may add them, never remove, rename or replace them. */
 const FOUNDER_LABEL = /on-hold|autopilot-stop/i;
 const FOUNDER_CONTROL = 'on-hold and autopilot-stop belong to the founder; agents never remove, rename or replace them.';
@@ -456,6 +475,16 @@ function checkNode(args, ctx) {
       ? ALLOW
       : deny('enqueue.mjs takes exactly two arguments: a PR number without leading zero and the 40-char lowercase hex SHA.');
   }
+  if (tool === 'gh-write.mjs') {
+    // Defense in depth: gh-write checks its body files itself; the target of harness-issue is fixed inside.
+    for (let j = 0; j < rest.length; j += 1) {
+      const file = rest[j] === '--body-file' ? rest[j + 1] ?? '' : rest[j].startsWith('--body-file=') ? rest[j].slice(12) : null;
+      if (file === null) continue;
+      const problem = fileProblem(file, ctx);
+      if (problem) return deny(`gh-write.mjs --body-file: ${problem}`);
+    }
+    return ALLOW;
+  }
   if (tool === 'sync.mjs') {
     return rest.length === 0 ? ALLOW : deny('sync.mjs takes no arguments.');
   }
@@ -651,12 +680,10 @@ function checkGit(args, ctx) {
       return checkCommit(rest);
     case 'push':
       return checkPush(rest, ctx.cwd, ctx.deps);
-    case 'fetch': {
-      if (rest.some((a) => /^-u/.test(a))) return deny('git fetch -u is not allowed.');
-      const remote = rest.find((a) => !a.startsWith('-'));
-      const all = rest.some((a) => longOption(a, ['--all', '--multiple']));
-      return all || (remote !== undefined && remote !== 'origin') ? deny('git fetch only from origin: git fetch origin [branch].') : ALLOW;
-    }
+    case 'fetch':
+      // An allowlist: pull refs, globs, refspecs and SHAs can bring in code by strangers (fork PRs).
+      if (rest.length === 0 || (rest[0] === 'origin' && rest.slice(1).every(isBranchName))) return ALLOW;
+      return deny(`git fetch only as git fetch [origin [branch …]], with plain branch names; ${PR_CODE}`);
     case 'merge': {
       const ok = rest.filter((a) => a !== '--no-edit');
       return ok.length === 1 && ['origin/main', 'main'].includes(ok[0]) ? ALLOW : deny('git merge only origin/main or main, optionally with --no-edit.');
@@ -806,11 +833,8 @@ function checkPush(args, dir, deps) {
 /** gh groups and the subcommands agents may run (null: any). */
 const GH_ALLOWED = {
   auth: ['status'],
-  pr: ['create', 'comment', 'edit', 'close', 'reopen', 'ready', 'checkout', 'diff', 'checks', 'update-branch'],
-  issue: ['create', 'comment', 'edit', 'close', 'reopen'],
   label: ['list', 'create', 'edit'],
   release: ['list', 'download'],
-  run: ['list', 'view', 'watch', 'download'],
   workflow: ['list', 'view'],
   secret: ['list'],
   variable: ['list', 'get'],
@@ -840,68 +864,23 @@ function checkGh(args, ctx) {
   if (group === 'status') return deny(READ_VIA_GH_READ);
   if (group === 'pr' && sub === 'merge') return deny(NO_MERGE);
   if (group === 'pr' && sub === 'review') return deny('agents never post GitHub reviews; report to the orchestrator and comment on the issue.');
+  if (group === 'pr' && sub === 'diff') return deny(`${USE_REST_TOOLS} Read the diff with node .claude/harness/bin/gh-read.mjs diff <n>.`);
+  if (group === 'pr' && sub === 'checks') return deny(`${USE_REST_TOOLS} Read CI with node .claude/harness/bin/gh-read.mjs checks <n>.`);
+  if (group === 'run' || ((group === 'issue' || group === 'pr') && PORCELAIN_WRITES.has(sub))) return deny(USE_REST_TOOLS);
   if (group === 'auth' && (sub !== 'status' || rest.some((a) => /^--show-token(=|$)/.test(a) || /^-[^-]*t/.test(a)))) {
     return deny(`gh auth ${sub} is not allowed (credentials).`);
   }
   if (!Object.hasOwn(GH_ALLOWED, group)) return deny(`gh ${group} is not allowed for agents.`);
   const allowed = GH_ALLOWED[/** @type {keyof typeof GH_ALLOWED} */ (group)];
   if (allowed && !allowed.includes(sub)) return deny(`gh ${group} ${sub} is not allowed for agents (settings, releases, secrets, text by others).`);
-  // Only issue create may target another repository, and only nordbriselabs/harness (wishes); everything else stays on origin.
-  if (group === 'issue' && sub === 'create') {
-    const problem = issueCreateTargetProblem(rest);
-    if (problem) return deny(problem);
-  } else if (rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || REPO_URL.test(a))) {
+  if (rest.some((a) => longOption(a, ['--repo']) || shortCluster(a, 'R') || REPO_URL.test(a))) {
     return deny(`gh ${group} ${sub} works only on the origin repository: no -R/--repo, no URLs.`);
   }
   if (group === 'label' && sub === 'edit' && rest.some((a) => FOUNDER_LABEL.test(a))) return deny(FOUNDER_CONTROL);
-  if ((group === 'issue' || group === 'pr') && sub === 'edit') {
-    for (let j = 0; j < rest.length; j += 1) {
-      if (!longOption(rest[j], ['--remove-label'])) continue;
-      const eq = rest[j].indexOf('=');
-      if (FOUNDER_LABEL.test(eq < 0 ? rest[j + 1] ?? '' : rest[j].slice(eq + 1))) return deny(FOUNDER_CONTROL);
-    }
-  }
-  if ((group === 'issue' || group === 'pr') && sub === 'edit' && rest.some((a) => /^--body(-file)?(=|$)/.test(a) || /^-[bF]/.test(a))) {
-    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
-  }
-  if (group === 'issue' || group === 'pr') {
-    for (let j = 0; j < rest.length; j += 1) {
-      const [opt, attached] = rest[j].split(/=(.*)/s);
-      if (opt === '--body-file' || opt === '-F') {
-        const problem = fileProblem(attached ?? rest[j + 1] ?? '', ctx);
-        if (problem) return deny(problem);
-      }
-    }
-  }
   return ALLOW;
 }
 
 const REPO_URL = /:\/\/|github\.com[/:]/i;
-/** The one foreign repository agents may open issues in (regeln.md: wishes to the harness). */
-const HARNESS_REPO = /^((https:\/\/)?github\.com\/)?nordbriselabs\/harness$/i;
-
-/**
- * gh issue create: -R/--repo (any spelling) only with nordbriselabs/harness; no other URL anywhere.
- * @param {string[]} rest @returns {string | null}
- */
-function issueCreateTargetProblem(rest) {
-  const refused = 'gh issue create goes to origin or, with -R, only to nordbriselabs/harness.';
-  for (let j = 0; j < rest.length; j += 1) {
-    const a = rest[j];
-    /** @type {string | undefined} */
-    let target;
-    if (longOption(a, ['--repo'])) {
-      const eq = a.indexOf('=');
-      target = eq < 0 ? rest[(j += 1)] : a.slice(eq + 1);
-    } else if (a.startsWith('-R')) {
-      target = a === '-R' ? rest[(j += 1)] : a.slice(a[2] === '=' ? 3 : 2);
-    } else if (shortCluster(a, 'R') || REPO_URL.test(a)) {
-      return refused;
-    } else continue;
-    if (target === undefined || !HARNESS_REPO.test(target)) return refused;
-  }
-  return null;
-}
 
 const API_METHODS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 /** @type {Record<string, string>} */
@@ -949,9 +928,8 @@ function parseApi(args) {
 const R = 'repos/[^/]+/[^/]+';
 /** GET endpoints agents may read directly (F4); everything else may carry text by other people. */
 const READABLE = [
-  `${R}`, `${R}/pulls/\\d+/files`, `${R}/commits/[0-9a-zA-Z._/-]+/(check-runs|status|statuses)`, `${R}/check-runs/\\d+`,
-  `${R}/check-suites/\\d+`, `${R}/actions/runs/\\d+/jobs`, `${R}/actions/jobs/\\d+/logs`, `${R}/milestones`,
-  `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/.+`,
+  `${R}`, `${R}/milestones`,
+  `${R}/milestones/\\d+`, `${R}/labels`, `${R}/contents/.+`, `${R}/branches`, `${R}/branches/.+`, `${R}/git/refs?/(heads|tags)/.+`,
 ].map((p) => new RegExp(`^${p}$`, 'i'));
 const SETTINGS = new RegExp(`^${R}(/.+)?/(rulesets|secrets|protection|hooks|keys)(/|$)`, 'i');
 
@@ -962,6 +940,18 @@ function checkApi(args, ctx) {
   const { method: explicit, jq, positional, fields } = parsed;
   if (positional.length !== 1) return deny(`gh api takes exactly one endpoint; ${API_CANONICAL}.`);
   if (positional[0].includes('#')) return deny('gh api endpoints must not contain #.');
+  let decoded = positional[0];
+  try {
+    decoded = decodeURIComponent(positional[0]);
+  } catch {
+    // keep the raw text; the literal check below rejects % in the path
+  }
+  if (PULL_REF.test(positional[0]) || PULL_REF.test(decoded) || fields.some((f) => /^(refs\/)?pull\//i.test(f.value) || PULL_REF.test(f.value))) {
+    return deny(PR_CODE);
+  }
+  if ((explicit ?? (fields.length > 0 ? 'POST' : 'GET')) === 'GET' && fields.some((f) => f.flag === 'F' && f.value.startsWith('@'))) {
+    return deny('gh api reads never send fields from a file (-F key=@file).');
+  }
   const endpoint = positional[0].replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\/+/, '').split('?')[0];
   if (endpoint.endsWith('/')) return deny('gh api endpoints must not end with /.');
   const method = explicit ?? (fields.length > 0 ? 'POST' : 'GET');
@@ -976,6 +966,15 @@ function checkApi(args, ctx) {
     return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
   }
   if (method === 'GET') {
+    if (/\/contents(\/|$)/i.test(literal)) {
+      const query = positional[0].includes('?') ? positional[0].slice(positional[0].indexOf('?') + 1) : '';
+      const keys = [...new URLSearchParams(query).keys(), ...fields.map((f) => f.key)];
+      const odd = keys.find((k) => /^ref/i.test(k) && k.toLowerCase() !== 'ref');
+      if (odd !== undefined) return deny(`contents reads take only the key ref, not ${odd}.`);
+      const refs = [...new URLSearchParams(query)].filter(([k]) => k.toLowerCase() === 'ref').map(([, v]) => v);
+      refs.push(...fields.filter((f) => f.key === 'ref').map((f) => f.value));
+      if (refs.some((r) => !isBranchName(r))) return deny(`contents reads take ref only as a branch name (or no ref for the default branch); ${PR_CODE}`);
+    }
     if (/^user$/i.test(literal)) return jq === '.login' ? ALLOW : deny('read the user only with --jq .login.');
     if (!READABLE.some((r) => r.test(literal))) return deny(`gh api ${endpoint} is not on the guard's read list; ${READ_VIA_GH_READ}`);
     const [, owner, name] = /^repos\/([^/]+)\/([^/]+)/i.exec(endpoint) ?? [];
@@ -990,6 +989,12 @@ function checkApi(args, ctx) {
   }
   if (/\/labels\/(on-hold|autopilot-stop)$/i.test(literal)) return deny(FOUNDER_CONTROL);
   if (/\/issues\/\d+\/labels$/i.test(literal) && method !== 'POST') return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
+  if (/\/(issues|pulls)\/\d+$/i.test(literal) && fields.some((f) => f.key === 'title')) {
+    return deny('agents never rename issues or PRs (the founder controls rely on titles such as Autopilot).');
+  }
+  if (/\/(issues|pulls)\/\d+$/i.test(literal) && fields.some((f) => f.key === 'state')) {
+    return deny('close issues only with node .claude/harness/bin/gh-write.mjs issue-close <n> and PRs with gh-write.mjs pr-close <n> (they keep founder-controlled items open).');
+  }
   if (/\/issues\/\d+$/i.test(literal) && fields.some((f) => f.key.startsWith('labels'))) return deny(`${FOUNDER_CONTROL} Add labels with POST issues/<n>/labels.`);
   if (endpoint !== literal) return deny('spell owner and repo out in gh api writes, without {owner}/{repo}.');
   let repo;
@@ -1046,35 +1051,26 @@ function fileProblem(file, ctx) {
 // MCP, files
 // ---------------------------------------------------------------------------------------------
 
-const MCP_BLOCKED =
-  /merge|push_files|create_or_update_file|delete_file|create_branch|update_ref|release|tag|secret|ruleset|protection|workflow|repositor|fork|collaborator|hook|team|org|dismiss|minimize|review|(update|delete|edit)_\w*comment|comment\w*_(update|delete|edit)/i;
-const MCP_TEXT_READ =
-  /^(get|list|search|read)_.*(issue|pull|comment|review|discussion|notification)|(issue|pull_request|comment|review|discussion|notification)s?_(read|get|list|search)/i;
-const MCP_CODE_READ = /pull_request_(files|diff|status)$/i;
-/** Commits and search results carry text by other people. */
-const MCP_EXTERNAL_READ = /list_commits|get_commit|(^|_)search(_|$)/i;
+/** The only GitHub MCP tools agents may call: code reads, on origin only. Writes go through bin/gh-write.mjs. */
+/** PR diffs and files are not here: they go through gh-read.mjs diff <n> with its author rule. */
+const MCP_CODE_TOOLS = new Set(['get_file_contents']);
+const MCP_WRITE = 'GitHub MCP writes are not allowed; use bin/gh-write.mjs.';
+const MCP_READ_SHAPE = /^(get|list|search|read)_|_read$/i;
 
-/** @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
+/** An allowlist: everything but the code reads above is denied. @param {string} tool @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */
 function checkMcp(tool, toolInput, deps) {
-  const name = tool.split('__').pop() ?? '';
-  if (MCP_BLOCKED.test(name)) return deny(`the GitHub MCP tool ${name} is not allowed for agents.`);
-  if (/"event"\s*:\s*"approve"/i.test(JSON.stringify(toolInput))) return deny('agents never approve pull requests.');
-  if ('owner' in toolInput || 'repo' in toolInput || /get_file_contents/i.test(name)) {
-    const problem = originProblem(toolInput.owner, toolInput.repo, deps);
-    if (problem) return deny(`GitHub MCP tools reach ${problem}`);
+  const name = (tool.split('__').pop() ?? '').toLowerCase();
+  if (!MCP_CODE_TOOLS.has(name)) {
+    if (MCP_READ_SHAPE.test(name)) {
+      return deny(`the GitHub MCP tool ${name} is not allowed; MCP reads are limited to get_file_contents of origin; PR diffs come from gh-read.mjs diff <n>. ${READ_VIA_GH_READ}`);
+    }
+    return deny(MCP_WRITE);
   }
-  const method = String(toolInput.method ?? '');
-  const changes = /remove|delete|update|edit|write|set|replace|rename/i.test(`${name} ${method}`) && method !== 'create';
-  if (changes && (FOUNDER_LABEL.test(JSON.stringify(toolInput)) || (/issue/i.test(name) && 'labels' in toolInput))) {
-    return deny(`${FOUNDER_CONTROL} Add labels with the add-labels tool.`);
-  }
-  if (/issue|pull_request/i.test(name) && /update|edit|write/i.test(name) && !/create/i.test(name) && 'body' in toolInput && toolInput.method !== 'create') {
-    return deny('agents never edit issue or PR bodies; add the revision as a new comment.');
-  }
-  if (/^pull_request_read$/i.test(name) && /^get_(diff|files|status)$/.test(String(toolInput.method ?? ''))) return ALLOW;
-  if (MCP_TEXT_READ.test(name) && !MCP_CODE_READ.test(name)) return deny(READ_VIA_GH_READ);
-  if (MCP_EXTERNAL_READ.test(name)) return deny(`the GitHub MCP tool ${name} returns text by other people; read commits locally with git log.`);
-  return ALLOW;
+  const extra = Object.keys(toolInput).find((k) => !['owner', 'repo', 'path', 'ref'].includes(k));
+  if (extra !== undefined) return deny(`get_file_contents takes only owner, repo, path and ref, not ${extra}.`);
+  if (toolInput.ref !== undefined && !isBranchName(toolInput.ref)) return deny(`get_file_contents ref must be a plain branch name; ${PR_CODE}`);
+  const problem = originProblem(toolInput.owner, toolInput.repo, deps);
+  return problem ? deny(`GitHub MCP tools reach ${problem}`) : ALLOW;
 }
 
 /** @param {Record<string, any>} toolInput @param {Deps} deps @returns {Verdict} */

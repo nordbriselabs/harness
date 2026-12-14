@@ -23,7 +23,8 @@ orchestrator. Work on exactly that, nothing else.
 6. Commit with Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`,
    `refactor:`), then `git push -u origin claude/<issue>-<slug>`.
 7. Write the PR text to a file in the temp directory and open the PR with
-   `gh pr create --title "<title>" --body-file <file>`. Title in Conventional Commit form.
+   `node .claude/harness/bin/gh-write.mjs pr-create --title "<title>" --body-file <file>` (it uses the current
+   `claude/…` branch). Title in Conventional Commit form.
    Body in German:
    - what changed and why, in a few lines
    - how it was tested
@@ -33,13 +34,14 @@ orchestrator. Work on exactly that, nothing else.
 ## Fix round
 
 1. Read the findings the orchestrator passed you, and the PR's comments with gh-read. For CI
-   failures use `gh pr checks <n>` and `gh run view <id> --log-failed`.
+   failures read `node .claude/harness/bin/gh-read.mjs checks <n>` (failed runs with their
+   annotations; no checks yet counts as running, not green); CI logs are not reachable, so run the failing checks locally to see the errors.
 2. `git switch <branch>`, `git fetch origin`, `git merge --no-edit origin/main`. On
    conflicts: resolve them in the files, `git add <files>`, then `git commit -m "<msg>"`.
    Rerun the full checks.
 3. Fix each finding with a test where it applies. Push new commits; never rewrite history.
 4. Add a German comment to the PR listing what you fixed, from a temp file
-   (`gh pr comment <n> --body-file <file>`). Never edit the PR body.
+   (`gh-write.mjs comment <n> --body-file <file>`). Never edit the PR body.
 
 If you disagree with a finding, do not ignore it. Explain why in the comment and the report;
 the orchestrator decides.
