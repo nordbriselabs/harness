@@ -13,7 +13,8 @@ What the app is and never becomes: `LEITLINIE.md`.
 ## Commands
 
 Run from the project root. CI runs the same checks (`.github/workflows/ci.yml`).
-Use only forms the harness guard allows: npm or pnpm scripts (`npm test`, `pnpm run lint`),
+Use only forms the harness guard allows: npm or pnpm scripts (`npm test`, `pnpm run lint`,
+`pnpm --filter <package> run <script>`; always with `run`, never the short form `pnpm <script>`),
 `go test`/`go build`, `python -m pytest`, or a project script run as `./script.sh`. Other
 tools are blocked in autonomous runs and show up as guard blocks in the Autopilot report.
 

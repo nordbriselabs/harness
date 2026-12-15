@@ -861,6 +861,17 @@ describe('fix round 5 (globs, go, package-manager tools)', () => {
     }
     for (const c of ['yarn run lint', 'pnpm run build', 'npm run tsc -- --noEmit', 'yarn tsc --noEmit', 'npm exec prettier -- --check .']) allowed(c);
   });
+  it('pnpm workspace filter: package names only, then the normal verb checks', () => {
+    for (const c of ['pnpm --filter @nordbrise/home-core run db:generate', 'pnpm -F home-core test', 'pnpm --filter=@scope/pkg run build',
+      'pnpm --filter "@scope/*" run test']) {
+      allowed(c);
+    }
+    for (const c of ['pnpm --filter ./packages/x run build', 'pnpm --filter ../evil run x', 'pnpm --filter "{packages/x}" run x', 'pnpm --filter',
+      'pnpm -F home-core dlx x', 'pnpm --filter x add y', 'pnpm --filter x exec node -e 1', 'pnpm --filter x prettier --write .',
+      'pnpm --filter x --filter ./y run z', 'pnpm format:check', 'npm --filter x run y', 'yarn --filter app run lint']) {
+      blocked(c);
+    }
+  });
   it('C4: more option gaps', () => {
     for (const c of ['pnpm install --modules-dir=x', 'pnpm install --virtual-store-dir x', 'pnpm install --store-dir x', 'npm ci --logs-dir x', 'eslint --cache-location=x src',
       'tree -aR', 'tree -H x', 'sort -uT x y', 'sort --temporary-directory=x y', 'sort --temp=x y']) {
