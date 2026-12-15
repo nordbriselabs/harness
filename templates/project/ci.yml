@@ -12,6 +12,7 @@ jobs:
     uses: nordbriselabs/harness/.github/workflows/guardrails.yml@main
     # with:
     #   migrations-path: <path>/migrations/
+    #   migrations-mutable: meta/_journal.json   # only for tools that append to an index file (Drizzle)
   checks:
     runs-on: ubuntu-latest
     steps:

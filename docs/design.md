@@ -185,7 +185,7 @@ CI-Check umgesetzt statt als Text.
 - In der Laufzeitumgebung der Agents gibt es keine Secrets außer dem Bot-Token mit minimalen
   Rechten.
 - Der CI-Check `guardrails` (aus dem Reusable Workflow) verbietet: neu übersprungene oder gelöschte
-  Tests, `eslint-disable`/`@ts-ignore`, Secrets im Diff, Änderungen an gemergten Migrationen.
+  Tests, fokussierte Tests (`.only`/`fit`), `eslint-disable`/`@ts-ignore`/`@ts-expect-error`, Secrets im Diff, Änderungen an gemergten Migrationen (`migrations-mutable` nimmt einzelne Indexdateien wie Drizzles `meta/_journal.json` aus: ändern ja, löschen nein).
 - Neue Laufzeit-Abhängigkeiten brauchen ein ADR und den `security-reviewer`. Abhängigkeiten, die
   nach Hause telefonieren oder etwas kosten, sind verboten (harte Grenzen).
 

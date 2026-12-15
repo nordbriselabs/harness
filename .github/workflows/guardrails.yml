@@ -10,6 +10,11 @@ on:
         type: string
         required: false
         default: ''
+      migrations-mutable:
+        description: Comma-separated files inside migrations-path that may be modified but never deleted or renamed, e.g. meta/_journal.json (Drizzle)
+        type: string
+        required: false
+        default: ''
     outputs:
       touches-rule-paths:
         description: 'true if the diff touches a rule file (CLAUDE.md, .github/**, ...), else false'
@@ -42,4 +47,5 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           MIGRATIONS_PATH: ${{ inputs.migrations-path }}
+          MIGRATIONS_MUTABLE: ${{ inputs.migrations-mutable }}
         run: node .harness/scripts/check-diff.mjs
