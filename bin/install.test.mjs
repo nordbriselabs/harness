@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { hookConfig, install } from './install.mjs';
+import { hookConfig, install, TELEMETRY_ENV } from './install.mjs';
 
 const V1 = '1'.repeat(40);
 const V2 = '2'.repeat(40);
@@ -126,8 +126,17 @@ describe('install', () => {
     assert.equal(read(projectDir, '.claude/settings.json'), '{ nope');
     assert.equal(exists(projectDir, '.claude/harness'), false);
   });
+  it('sets the telemetry opt-outs in env, keeps other env keys and overrides a project value', () => {
+    const projectDir = tmp('project');
+    put(projectDir, { '.claude/settings.json': JSON.stringify({ env: { FOO: 'bar', DO_NOT_TRACK: '0' } }) });
+    install({ harnessDir: makeHarness(), projectDir, version: V1 });
+    const s = JSON.parse(read(projectDir, '.claude/settings.json'));
+    assert.deepEqual(s.env, { FOO: 'bar', ...TELEMETRY_ENV });
+    assert.equal(s.env.DO_NOT_TRACK, '1');
+    assert.equal(s.env.TURBO_TELEMETRY_DISABLED, '1');
+  });
   it('throws on a settings.json of the wrong shape', () => {
-    for (const text of ['[]', '{"hooks":[]}', '{"hooks":{"PreToolUse":{}}}']) {
+    for (const text of ['[]', '{"hooks":[]}', '{"hooks":{"PreToolUse":{}}}', '{"env":[]}']) {
       const projectDir = tmp('project');
       put(projectDir, { '.claude/settings.json': text });
       assert.throws(() => install({ harnessDir: makeHarness(), projectDir, version: V1 }), /settings\.json/, text);

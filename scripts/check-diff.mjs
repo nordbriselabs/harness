@@ -2,7 +2,7 @@
 /**
  * Diff checks behind the reusable `guardrails` workflow. Run from the project checkout:
  *
- *   BASE_SHA=<sha> [MIGRATIONS_PATH=<dir>] node <harness>/scripts/check-diff.mjs
+ *   BASE_SHA=<sha> [MIGRATIONS_PATH=<dir>] [MIGRATIONS_MUTABLE=<file>,…] node <harness>/scripts/check-diff.mjs
  *
  * Violations name the file and the rule only. Matched text is never printed, so a leaked
  * secret does not end up in the CI log.
@@ -16,6 +16,7 @@ import { checkProjectClaudeMd } from './check-size.mjs';
 const JS_FILE = /\.[cm]?[jt]sx?$/;
 const GO_TEST_FILE = /_test\.go$/;
 const TEST_FILE = /(\.test\.[^/]+|_test\.go)$/;
+const JS_TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
 // Secret patterns apply to every file. `sk-` needs 20+ key characters and must not be glued
 // to a word or hyphen before it, so "task-management-..." or "disk-usage-..." do not match.
@@ -30,7 +31,8 @@ const ADDED_LINE_RULES = [
   { files: GO_TEST_FILE, pattern: /\bt\.Skip(Now|f)?\(/, rule: 'skipped Go test (t.Skip)' },
   { files: JS_FILE, pattern: /\.skip\(|\bx(it|describe|test)\(/, rule: 'skipped test (.skip / xit)' },
   { files: JS_FILE, pattern: /eslint-disable/, rule: 'eslint-disable' },
-  { files: JS_FILE, pattern: /@ts-(ignore|nocheck)/, rule: '@ts-ignore / @ts-nocheck' },
+  { files: JS_FILE, pattern: /@ts-(ignore|nocheck|expect-error)/, rule: '@ts-ignore / @ts-nocheck / @ts-expect-error' },
+  { files: JS_TEST_FILE, pattern: /\.only\(|(?<![\w.$])f(it|describe|test)\(/, rule: 'focused test (.only / fit / fdescribe)' },
 ];
 
 /**
@@ -120,20 +122,24 @@ export function touchesRulePaths(changes) {
 }
 
 /**
- * @param {{base: string, migrationsPath?: string}} opts
+ * @param {{base: string, migrationsPath?: string, migrationsMutable?: string}} opts
+ *   migrationsMutable: comma-separated paths relative to migrationsPath that may be modified
+ *   (e.g. Drizzle's meta/_journal.json); they still must not be deleted or renamed.
  * @param {{nameStatus: (base: string) => string, diff: (base: string) => string,
  *          exists?: (f: string) => boolean, claudeMdOk: (f: string) => boolean}} deps
  * @returns {string[]} violations
  */
-export function checkDiff({ base, migrationsPath }, deps) {
+export function checkDiff({ base, migrationsPath, migrationsMutable }, deps) {
   const violations = [];
   const changes = parseNameStatus(deps.nameStatus(base));
   const migDir = migrationsPath ? migrationsPath.replace(/\/*$/, '/') : null;
+  const mutable = new Set((migrationsMutable ?? '').split(',').map((f) => f.trim()).filter(Boolean).map((f) => `${migDir}${f}`));
 
   for (const c of changes) {
     const kind = c.status[0];
     const before = c.oldPath ?? c.path; // path on the base, for M, D and R
-    if (migDir && (kind === 'M' || kind === 'D' || kind === 'R' || kind === 'T') && before.startsWith(migDir)) {
+    const mayModify = kind === 'M' && mutable.has(c.path);
+    if (migDir && !mayModify && (kind === 'M' || kind === 'D' || kind === 'R' || kind === 'T') && before.startsWith(migDir)) {
       violations.push(`${before}: migration that exists on the base was changed, renamed or deleted (add a new one)`);
     }
     const testGone = (kind === 'D' && TEST_FILE.test(c.path)) || (kind === 'R' && TEST_FILE.test(before) && !TEST_FILE.test(c.path));
@@ -169,11 +175,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   const migrationsPath = process.env.MIGRATIONS_PATH || undefined;
+  const migrationsMutable = process.env.MIGRATIONS_MUTABLE || undefined;
   const changes = parseNameStatus(gitDeps.nameStatus(base));
   const touches = touchesRulePaths(changes);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `touches-rule-paths=${touches}\n`);
 
-  const violations = checkDiff({ base, migrationsPath }, gitDeps);
+  const violations = checkDiff({ base, migrationsPath, migrationsMutable }, gitDeps);
   if (violations.length > 0) {
     console.error(`guardrails: ${violations.length} violation(s):\n- ${violations.join('\n- ')}`);
     process.exit(1);

@@ -18,9 +18,9 @@ const MIG = 'server/internal/db/migrations/';
 // Fixtures are written as readable tab rows; git emits them NUL-separated (-z).
 const toZ = (rows) => rows.split('\n').filter(Boolean).map((r) => r.replaceAll('\t', '\0')).join('\0') + (rows ? '\0' : '');
 
-function run({ names = '', diff = '', exists = () => false, claudeMdOk = () => true, migrationsPath } = {}) {
+function run({ names = '', diff = '', exists = () => false, claudeMdOk = () => true, migrationsPath, migrationsMutable } = {}) {
   return checkDiff(
-    { base: 'BASE', migrationsPath },
+    { base: 'BASE', migrationsPath, migrationsMutable },
     { nameStatus: () => toZ(names), diff: () => diff, exists, claudeMdOk },
   );
 }
@@ -73,6 +73,33 @@ test('deleted test files: positive and negative', () => {
 test('renaming a test file to a non-test name counts as deleting it', () => {
   assert.equal(run({ names: 'R90\tsrc/a.test.ts\tsrc/a.ts\n' }).length, 1);
   assert.equal(run({ names: 'R90\tsrc/a.test.ts\tsrc/b.test.ts\n' }).length, 0);
+});
+
+test('migrations: a listed mutable file may be modified, never deleted or renamed', () => {
+  const mp = MIG;
+  const mm = 'meta/_journal.json';
+  assert.deepEqual(run({ migrationsPath: mp, migrationsMutable: mm, names: `M\t${MIG}meta/_journal.json\n` }), []);
+  assert.equal(run({ migrationsPath: mp, migrationsMutable: mm, names: `D\t${MIG}meta/_journal.json\n` }).length, 1);
+  assert.equal(run({ migrationsPath: mp, migrationsMutable: mm, names: `R100\t${MIG}meta/_journal.json\t${MIG}meta/j.json\n` }).length, 1);
+  assert.equal(run({ migrationsPath: mp, migrationsMutable: mm, names: `M\t${MIG}0001_init.sql\n` }).length, 1);
+  // exact paths only: no prefix or nested match
+  assert.equal(run({ migrationsPath: mp, migrationsMutable: 'meta', names: `M\t${MIG}meta/_journal.json\n` }).length, 1);
+  assert.equal(run({ migrationsPath: mp, migrationsMutable: mm, names: `M\t${MIG}x/meta/_journal.json\n` }).length, 1);
+  assert.deepEqual(run({ migrationsPath: mp, migrationsMutable: ' meta/_journal.json , other.json', names: `M\t${MIG}other.json\n` }), []);
+});
+
+test('focused tests: positive and negative', () => {
+  for (const line of ["it.only('x', () => {})", "describe.only('x', () => {})", "test.only('x', () => {})", "fit('x', () => {})", "fdescribe('x', () => {})"]) {
+    assert.equal(run({ diff: added('a.test.ts', line) }).length, 1, line);
+    assert.equal(run({ diff: added('src/a.spec.js', line) }).length, 1, line);
+  }
+  // product code may call fit() or .only(); only test files are checked
+  assert.deepEqual(run({ diff: added('src/image.ts', 'const s = fit(box);', 'list.only(x)') }), []);
+  assert.deepEqual(run({ diff: added('a.test.ts', "it('fits', () => outfit(x))") }), []);
+});
+
+test('ts-expect-error counts like ts-ignore', () => {
+  assert.equal(run({ diff: added('a.ts', '// @ts-expect-error wrong type') }).length, 1);
 });
 
 test('eslint-disable and ts-ignore: positive and negative', () => {
@@ -200,7 +227,7 @@ test('real git: .gitattributes -diff does not hide @ts-ignore', (t) => {
     { '.gitattributes': 'a.ts -diff\n', 'a.ts': '// @ts-ignore\nconst a: number = "x";\n' },
     t,
   );
-  assert.deepEqual(v, ['a.ts: adds @ts-ignore / @ts-nocheck']);
+  assert.deepEqual(v, ['a.ts: adds @ts-ignore / @ts-nocheck / @ts-expect-error']);
 });
 
 test('real git: file name with a space and it.skip is flagged', (t) => {
