@@ -300,3 +300,14 @@ test('propose-milestone writes milestones through gh-write, not gh api', () => {
   assert.ok(text.includes('gh-write.mjs milestone-create') && text.includes('gh-write.mjs milestone-close'));
   assert.doesNotMatch(text, /gh api -X|--jq \.full_name/);
 });
+
+test('sync-projects runs sync.mjs only after a green self-test on a push to main', () => {
+  const text = read('.github/workflows/sync-projects.yml');
+  for (const s of ['workflow_run:', 'workflows: [self-test]', 'branches: [main]',
+    "github.event.workflow_run.conclusion == 'success'", "github.event.workflow_run.event == 'push'",
+    'secrets.HARNESS_SYNC_TOKEN', 'node .claude/harness/bin/sync.mjs', 'permissions:\n  contents: read']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  assert.ok(!/pull_request/.test(text.replace(/^#.*$/gm, '')), 'the token must never run for pull requests');
+  assert.ok(read('README.md').includes('HARNESS_SYNC_TOKEN'), 'README explains the secret');
+});

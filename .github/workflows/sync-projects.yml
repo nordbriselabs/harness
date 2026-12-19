@@ -1,0 +1,43 @@
+# Opens the harness update PR in every project as soon as a change on main passed the self-test.
+# Runs only on main after a push (never for pull requests), so the token never meets PR code.
+# The token belongs to nordbrise-agent: fine-grained, only the project repos, Contents and Pull
+# requests read/write, no Workflows permission. sync.mjs only changes files under .claude/.
+name: sync-projects
+on:
+  workflow_run:
+    workflows: [self-test]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sync-projects
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [heimro, open-clubmanager]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: nordbriselabs/${{ matrix.project }}
+          token: ${{ secrets.HARNESS_SYNC_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Commit identity
+        run: |
+          git config user.name nordbrise-agent
+          git config user.email nordbrise-agent@users.noreply.github.com
+      - name: Sync
+        env:
+          GH_TOKEN: ${{ secrets.HARNESS_SYNC_TOKEN }}
+        run: node .claude/harness/bin/sync.mjs
