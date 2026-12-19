@@ -289,7 +289,7 @@ test('prompts never use gh issue/pr/run porcelain, except in the sentence that s
 test('regeln.md names gh-write.mjs, its kinds and the gh-read diff and checks kinds', () => {
   const text = read('regeln.md');
   assert.ok(text.includes('node .claude/harness/bin/gh-write.mjs'));
-  for (const kind of ['issue-create', 'comment <n>', 'issue-close', 'pr-create', 'pr-close', 'pr-update-branch', 'dependabot-rebase <n>', 'milestone-create', 'milestone-close', 'harness-issue', '`diff <n>`', '`checks <n>`']) {
+  for (const kind of ['issue-create', 'comment <n>', 'issue-close', 'pr-create', 'pr-close', 'pr-update-branch', 'dependabot-rebase <n>', 'milestone-create', 'milestone-close', 'harness-issue', '`diff <n>`', '`checks <n> [--wait <s>]`']) {
     assert.ok(text.includes(kind), `missing: ${kind}`);
   }
   assert.match(flat(text), /GraphQL and Actions APIs are not reachable from cloud sessions/);
@@ -310,4 +310,31 @@ test('sync-projects runs sync.mjs only after a green self-test on a push to main
   }
   assert.ok(!/pull_request/.test(text.replace(/^#.*$/gm, '')), 'the token must never run for pull requests');
   assert.ok(read('README.md').includes('HARNESS_SYNC_TOKEN'), 'README explains the secret');
+});
+
+test('orchestrate waits for CI in the run and lists briefly', () => {
+  const text = flat(read('skills/orchestrate/SKILL.md'));
+  for (const s of ['checks <n> --wait 480', 'Bash timeout 600000', 'pulls --brief', 'issues --brief']) assert.ok(text.includes(s), `missing: ${s}`);
+});
+
+test('orchestrate runs reviewers in parallel, never in a worktree, and never downgrades security', () => {
+  const text = flat(read('skills/orchestrate/SKILL.md'));
+  assert.ok(text.includes('so both run in parallel'));
+  assert.ok(text.includes('never use `isolation: worktree`'));
+  assert.ok(text.includes('the `security-reviewer` always, runs on the default model'));
+  assert.ok(text.includes('<!-- reviewed: reviewer <sha> -->') && text.includes('<!-- reviewed: security-reviewer <sha> -->'));
+  assert.ok(text.includes('any other agent does a full review'));
+  assert.ok(text.includes('at most 45 minutes per run'));
+});
+
+test('implementer runs precheck before every push and reports only checks it ran', () => {
+  const text = flat(read('agents/implementer.md'));
+  assert.ok(text.includes('node .claude/harness/bin/precheck.mjs'));
+  assert.ok(text.includes('Report only results of checks you actually ran'));
+});
+
+test('reviewers re-review the fix diff but fully after a merge of main', () => {
+  assert.ok(flat(read('agents/reviewer.md')).includes('git log --merges --oneline <old>..<head>'));
+  assert.ok(flat(read('agents/reviewer.md')).includes('or `<old>` cannot be found, do the full review'));
+  assert.ok(flat(read('agents/security-reviewer.md')).includes('only from a SHA you yourself reviewed'));
 });
