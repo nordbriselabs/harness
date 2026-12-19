@@ -33,7 +33,7 @@ function makeHarness(extra = {}) {
   put(dir, {
     'hooks/guard.mjs': 'guard v1\n', 'hooks/guard.test.mjs': 'test\n', 'hooks/shell.mjs': 'shell\n', 'hooks/notes.txt': 'no\n',
     'bin/gh-read.mjs': 'gh-read\n', 'bin/gh-read.test.mjs': 'test\n', 'bin/install.mjs': 'install\n',
-    'agents/planner.md': 'planner\n', 'agents/notes.txt': 'no\n', 'scripts/check-size.mjs': 'not copied\n', 'docs/design.md': 'not copied\n',
+    'agents/planner.md': 'planner\n', 'agents/notes.txt': 'no\n', 'scripts/check-size.mjs': 'size\n', 'scripts/check-size.test.mjs': 'test\n', 'docs/design.md': 'not copied\n',
     ...extra,
   });
   return dir;
@@ -53,16 +53,17 @@ describe('install', () => {
     assert.equal(read(projectDir, '.claude/skills/orchestrate/SKILL.md'), 's\n');
     assert.equal(read(projectDir, '.claude/skills/orchestrate/ref/a.md'), 'a\n');
     assert.equal(read(projectDir, '.claude/harness/regeln.md'), 'regeln\n');
+    assert.equal(read(projectDir, '.claude/harness/scripts/check-size.mjs'), 'size\n');
     assert.equal(read(projectDir, '.claude/harness/VERSION'), `${V1}\n`);
     for (const rel of ['.claude/harness/hooks/guard.test.mjs', '.claude/harness/bin/gh-read.test.mjs', '.claude/harness/hooks/notes.txt',
-      '.claude/agents/notes.txt', '.claude/harness/scripts', 'docs']) assert.equal(exists(projectDir, rel), false, rel);
+      '.claude/agents/notes.txt', '.claude/harness/scripts/check-size.test.mjs', 'docs']) assert.equal(exists(projectDir, rel), false, rel);
     const manifest = read(projectDir, '.claude/harness/MANIFEST');
     const lines = manifest.split('\n');
     assert.equal(lines.pop(), '');
     assert.deepEqual(lines, [...lines].sort());
     assert.deepEqual(lines, [
       '.claude/agents/planner.md', '.claude/harness/bin/gh-read.mjs', '.claude/harness/bin/install.mjs', '.claude/harness/hooks/guard.mjs',
-      '.claude/harness/hooks/shell.mjs', '.claude/harness/regeln.md', '.claude/skills/orchestrate/SKILL.md', '.claude/skills/orchestrate/ref/a.md',
+      '.claude/harness/hooks/shell.mjs', '.claude/harness/regeln.md', '.claude/harness/scripts/check-size.mjs', '.claude/skills/orchestrate/SKILL.md', '.claude/skills/orchestrate/ref/a.md',
     ]);
     assert.ok(r.written.includes('.claude/harness/VERSION'));
     assert.ok(r.written.includes('.claude/settings.json'));

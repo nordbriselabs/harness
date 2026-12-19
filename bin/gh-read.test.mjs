@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { ALLOWED_AUTHORS, DIFF_CAP, fetchAll, filterItems, main, parseRemote } from './gh-read.mjs';
+import { ALLOWED_AUTHORS, DIFF_CAP, WAIT_MAX, brief, fetchAll, filterItems, main, parseRemote } from './gh-read.mjs';
 
 const item = (login, extra = {}) => ({ number: 1, title: 't', body: 'b', user: login === null ? undefined : { login }, ...extra });
 
@@ -422,3 +422,108 @@ describe('CLI process', () => {
     assert.equal(r.stdout, '');
   });
 });
+
+describe('checks --wait', () => {
+  const SHA = 'd'.repeat(40);
+  const SHA2 = 'e'.repeat(40);
+  const run = (status, conclusion) => ({ total_count: 1, check_runs: [{ id: 1, name: 'ci', status, conclusion }] });
+  /** heads: head sha per pull read; runs: check-runs answer per check-runs read */
+  const setup = (heads, runs, login = 'nordbrise-agent', apiMs = 0) => {
+    const slept = [];
+    let p = 0;
+    let c = 0;
+    const ghJson = async (ep) => {
+      if (ep === 'repos/o/r/pulls/4') return { number: 4, user: { login }, head: { sha: heads[Math.min(p++, heads.length - 1)], ref: 'claude/x' } };
+      if (ep.includes('/check-runs?')) return runs[Math.min(c++, runs.length - 1)];
+      if (ep.includes('/annotations')) return [];
+      throw new Error(`unexpected ${ep}`);
+    };
+    let clock = 0;
+    return { slept, deps: { remote: () => 'o/r', ghJson, now: () => clock, sleep: async (s) => { slept.push(s); clock += s * 1000 + apiMs; } } };
+  };
+  it('polls until CI is done and reports the seconds waited', async () => {
+    const { slept, deps } = setup([SHA], [run('queued', null), run('in_progress', null), run('completed', 'success')]);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '300'], deps)).stdout);
+    assert.equal(out.pending, false);
+    assert.equal(out.waited, 40);
+    assert.deepEqual(slept, [20, 20]);
+  });
+  it('gives up after the asked seconds and stays pending', async () => {
+    const { slept, deps } = setup([SHA], [run('in_progress', null)]);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '50'], deps)).stdout);
+    assert.equal(out.pending, true);
+    assert.equal(out.waited, 50);
+    assert.deepEqual(slept, [20, 20, 10]);
+  });
+  it('does not sleep when CI is already done', async () => {
+    const { slept, deps } = setup([SHA], [run('completed', 'failure')]);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '300'], deps)).stdout);
+    assert.equal(out.waited, 0);
+    assert.deepEqual(out.failures.map((f) => f.name), ['ci']);
+    assert.deepEqual(slept, []);
+  });
+  it('follows a new head pushed during the wait', async () => {
+    const { deps } = setup([SHA, SHA2], [run('in_progress', null), run('completed', 'success')]);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '100'], deps)).stdout);
+    assert.equal(out.sha, SHA2);
+  });
+  it('treats no runs yet as pending and keeps waiting', async () => {
+    const { deps } = setup([SHA], [{ total_count: 0, check_runs: [] }, run('completed', 'success')]);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '100'], deps)).stdout);
+    assert.equal(out.pending, false);
+  });
+  it('gives null for PRs by other authors and never sleeps', async () => {
+    const { slept, deps } = setup([SHA], [run('in_progress', null)], 'fremder');
+    assert.equal((await main(['checks', '4', '--wait', '100'], deps)).stdout, 'null\n');
+    assert.deepEqual(slept, []);
+  });
+  it('without --wait never sleeps and has no waited field', async () => {
+    const { slept, deps } = setup([SHA], [run('in_progress', null)]);
+    const out = JSON.parse((await main(['checks', '4'], deps)).stdout);
+    assert.equal(out.waited, undefined);
+    assert.deepEqual(slept, []);
+  });
+  it('rejects bad wait values', async () => {
+    const { deps } = setup([SHA], [run('completed', 'success')]);
+    for (const argv of [['checks', '4', '--wait'], ['checks', '4', '--wait', '0'], ['checks', '4', '--wait', String(WAIT_MAX + 1)], ['checks', '4', '--wait', '1.5'], ['checks', '4', '--wait', '-3'], ['checks', '4', '--brief'], ['diff', '4', '--wait', '10']]) {
+      assert.equal((await main(argv, deps)).code, 2, argv.join(' '));
+    }
+  });
+  it('stays well below the 10 minute limit of one Bash call', () => {
+    assert.ok(WAIT_MAX <= 480);
+  });
+  it('counts API time against the deadline, not only sleep time', async () => {
+    const { slept, deps } = setup([SHA], [run('in_progress', null)], 'nordbrise-agent', 10000);
+    const out = JSON.parse((await main(['checks', '4', '--wait', '60'], deps)).stdout);
+    assert.equal(out.pending, true);
+    assert.deepEqual(slept, [20, 20]);
+    assert.equal(out.waited, 60);
+  });
+});
+
+describe('--brief', () => {
+  const issue = (login, n, extra = {}) => ({ number: n, title: `t${n}`, body: 'long body', user: { login }, labels: [{ name: 'bug' }], state: 'open', created_at: 'c', updated_at: 'u', html_url: 'h', milestone: null, ...extra });
+  const deps = (items) => ({ remote: () => 'o/r', ghJson: async () => items });
+  it('lists issues without bodies and still drops strangers', async () => {
+    const r = await main(['issues', '--label', 'bug', '--brief'], deps([issue('Waschndolos', 1), issue('fremder', 2), issue('nordbrise-agent', 3, { pull_request: {} })]));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), [{ number: 1, title: 't1', labels: ['bug'], milestone: null, created_at: 'c' }]);
+    assert.ok(!r.stdout.includes('long body'));
+  });
+  it('lists pulls with head and queued but no body, dependabot included', async () => {
+    const pr = (login, n) => issue(login, n, { head: { sha: 's', ref: 'r' }, auto_merge: null });
+    const r = await main(['pulls', '--brief'], deps([pr('nordbrise-agent', 1), pr('dependabot[bot]', 2), pr('fremder', 3)]));
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(out.map((p) => p.number), [1, 2]);
+    assert.deepEqual(Object.keys(out[0]).sort(), ['created_at', 'head', 'number', 'queued', 'title', 'updated_at', 'user']);
+  });
+  it('brief keeps only listed fields', () => {
+    assert.deepEqual(brief([{ number: 1, body: 'x', title: 't' }], 'issues'), [{ number: 1, title: 't' }]);
+  });
+  it('is only accepted once and only for listings', async () => {
+    for (const argv of [['issues', '--brief', '--brief'], ['issue', '1', '--brief'], ['comments', '1', '--brief'], ['pulls', '--brief', 'x']]) {
+      assert.equal((await main(argv, deps([]))).code, 2, argv.join(' '));
+    }
+  });
+});
+

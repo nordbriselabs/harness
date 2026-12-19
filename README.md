@@ -8,6 +8,9 @@ prüfen und mergen selbst. Du steuerst über die Leitlinie und die Milestone-Vor
 - Alle 4 Stunden startet in jedem Projekt ein Lauf (`/orchestrate`). Er bringt offene PRs durch
   CI und Review in die Merge Queue, pflegt die Milestones, nimmt bis zu 3 Issues gleichzeitig in
   Arbeit und kümmert sich um Dependabot-PRs.
+- Ein PR soll im selben Lauf CI und Review durchlaufen: Der Lauf wartet die paar Minuten CI ab,
+  statt den PR bis zum nächsten Lauf liegen zu lassen. Kennzahlen dazu:
+  `node .claude/harness/bin/metrics.mjs` (siehe `docs/performance.md`).
 - Jeder Lauf schreibt einen kurzen Bericht ins Issue „Autopilot“, ohne Push.
 - Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in
   2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
