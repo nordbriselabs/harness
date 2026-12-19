@@ -89,7 +89,14 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
    `HARNESS_AUTONOMOUS=1`. Ohne sie stoppt sich der Lauf selbst und meldet „Guard nicht aktiv“.
    Setz dort nie `HARNESS_PROPOSAL_DAYS`: außerhalb des Sandbox-Repos bricht das
    Milestone-Werkzeug dann ab.
-7. **Routine** in dieser Umgebung: Prompt `/orchestrate`, alle 4 Stunden, Benachrichtigungen der
+7. **Automatischer Harness-Sync:** Nach jedem Merge auf `main` im Harness-Repo öffnet der Workflow
+   `sync-projects` in jedem Projekt den Update-PR, sobald der `self-test` grün ist. Dafür legst du
+   im Harness-Repo das Secret `HARNESS_SYNC_TOKEN` an: ein Fine-grained-Token von
+   `nordbrise-agent`, nur für die Projekt-Repos, mit Contents und Pull requests auf Read and write,
+   ohne „Workflows“. Ein neues Projekt trägst du in die `matrix` des Workflows ein. Von Hand
+   startest du den Sync unter Actions → sync-projects → Run workflow. Der Orchestrator ruft
+   `sync.mjs` weiterhin in jedem Lauf auf; ein schon offener Update-PR ergibt dort `pending`.
+8. **Routine** in dieser Umgebung: Prompt `/orchestrate`, alle 4 Stunden, Benachrichtigungen der
    Routine aus. Die Pushes zu den vier Milestone-Momenten schickt der Lauf selbst.
 
 ## Anhalten
