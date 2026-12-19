@@ -239,6 +239,8 @@ test('skills/orchestrate/SKILL.md updates a branch only on conflicts and reviews
   assert.match(text, /merge queue/i);
   const step4 = text.slice(text.indexOf('## Step 4'), text.indexOf('## Step 5'));
   assert.ok(step4.includes('`reviewer`') && step4.includes('`security-reviewer`'), 'Dependabot PRs need reviewer and security-reviewer');
+  assert.ok(step4.includes('gh-write.mjs dependabot-rebase <n>'), 'conflicting Dependabot PRs get a rebase request');
+  assert.ok(step4.includes('enqueue.mjs <n> <sha>'), 'reviewed Dependabot PRs go through enqueue.mjs');
 });
 
 test('docs/design.md notes the vendored install and HARNESS_AUTONOMOUS=1 at the top', () => {
@@ -287,7 +289,7 @@ test('prompts never use gh issue/pr/run porcelain, except in the sentence that s
 test('regeln.md names gh-write.mjs, its kinds and the gh-read diff and checks kinds', () => {
   const text = read('regeln.md');
   assert.ok(text.includes('node .claude/harness/bin/gh-write.mjs'));
-  for (const kind of ['issue-create', 'comment <n>', 'issue-close', 'pr-create', 'pr-close', 'pr-update-branch', 'milestone-create', 'milestone-close', 'harness-issue', '`diff <n>`', '`checks <n>`']) {
+  for (const kind of ['issue-create', 'comment <n>', 'issue-close', 'pr-create', 'pr-close', 'pr-update-branch', 'dependabot-rebase <n>', 'milestone-create', 'milestone-close', 'harness-issue', '`diff <n>`', '`checks <n>`']) {
     assert.ok(text.includes(kind), `missing: ${kind}`);
   }
   assert.match(flat(text), /GraphQL and Actions APIs are not reachable from cloud sessions/);

@@ -251,6 +251,84 @@ describe('pr-close and pr-update-branch', () => {
   });
 });
 
+describe('dependabot-rebase', () => {
+  const NOW = Date.parse('2026-12-19T12:00:00Z');
+  const depPr = (over = {}) => ({
+    number: 7, state: 'open', user: { login: 'dependabot[bot]' }, auto_merge: null,
+    head: { ref: 'dependabot/npm_and_yarn/x-1', sha: SHA, repo: { full_name: 'o/r' } }, ...over,
+  });
+  const botComment = (body, at) => ({ user: { login: 'nordbrise-agent' }, body, created_at: at });
+  const run = async (pr, comments = []) => {
+    const f = fake({ 'repos/o/r/pulls/7': pr, 'repos/o/r/issues/7/comments': comments },
+      { 'POST repos/o/r/issues/7/comments': { id: 1 } }, { now: () => NOW });
+    return { f, r: await main(['dependabot-rebase', '7'], f.deps) };
+  };
+
+  it('posts exactly "@dependabot rebase" and reads no body file', async () => {
+    const { f, r } = await run(depPr());
+    assert.deepEqual([r.code, r.stdout], [0, 'rebase requested #7\n']);
+    assert.deepEqual(f.writes(), [['POST', 'repos/o/r/issues/7/comments', { body: '@dependabot rebase' }]]);
+    assert.ok(!f.calls.some((c) => c[0] === 'BODY'));
+  });
+  it('asks again once 24 hours have passed, and ignores other comments', async () => {
+    const { r } = await run(depPr(), [
+      botComment('@dependabot rebase', '2026-12-18T11:59:59Z'),
+      botComment('Bericht', '2026-12-19T11:00:00Z'),
+      { user: { login: 'someone' }, body: '@dependabot rebase', created_at: '2026-12-19T11:00:00Z' },
+    ]);
+    assert.equal(r.code, 0);
+  });
+  it('refuses a second request within 24 hours', async () => {
+    const { f, r } = await run(depPr(), [botComment('@dependabot rebase\n', '2026-12-18T12:00:01Z')]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /less than 24 hours/);
+    assert.equal(f.writes().length, 0);
+  });
+  const refused = {
+    queued: depPr({ auto_merge: { merge_method: 'squash' } }),
+    'auto_merge missing': (() => { const p = depPr(); delete p.auto_merge; return p; })(),
+    closed: depPr({ state: 'closed' }),
+    'bot PR': depPr({ user: { login: 'nordbrise-agent' }, head: { ref: 'claude/x', sha: SHA, repo: { full_name: 'o/r' } } }),
+    'dependabot author on another branch': depPr({ head: { ref: 'claude/x', sha: SHA, repo: { full_name: 'o/r' } } }),
+    'other author on a dependabot branch': depPr({ user: { login: 'someone' } }),
+    fork: depPr({ head: { ref: 'dependabot/x', sha: SHA, repo: { full_name: 'evil/r' } } }),
+    'deleted head repo': depPr({ head: { ref: 'dependabot/x', sha: SHA, repo: null } }),
+    'not an object': [1],
+  };
+  for (const [name, pr] of Object.entries(refused)) {
+    it(`refuses: ${name}`, async () => {
+      const { f, r } = await run(pr);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /^gh-write dependabot-rebase: /);
+      assert.equal(f.writes().length, 0);
+    });
+  }
+  it('fails on an unexpected comment entry without writing', async () => {
+    for (const bad of [[null], [{ body: 'x' }], [botComment('@dependabot rebase', 'not a date')]]) {
+      const { f, r } = await run(depPr(), bad);
+      assert.equal(r.code, 1);
+      assert.equal(f.writes().length, 0);
+    }
+  });
+  it('takes exactly one PR number', async () => {
+    for (const argv of [['dependabot-rebase'], ['dependabot-rebase', '07'], ['dependabot-rebase', '7', '8'], ['dependabot-rebase', '7', '--body-file', '/tmp/x']]) {
+      assert.equal((await main(argv, fake().deps)).code, 2, JSON.stringify(argv));
+    }
+  });
+});
+
+describe('comment refuses Dependabot commands', () => {
+  for (const body of ['@dependabot merge', 'Bitte\n@Dependabot squash and merge', 'x @dependabot ignore this major version']) {
+    it(JSON.stringify(body), async () => {
+      const f = fake({}, { 'POST repos/o/r/issues/7/comments': { id: 1 } }, { readBody: () => body });
+      const r = await main(['comment', '7', '--body-file', '/tmp/c.md'], f.deps);
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /addresses Dependabot/);
+      assert.equal(f.writes().length, 0);
+    });
+  }
+});
+
 describe('milestones', () => {
   it('creates a milestone when no milestone of any state has the title', async () => {
     const f = fake({ 'repos/o/r/milestones?state=all': [{ number: 1, title: 'v0' }] }, { 'POST repos/o/r/milestones': { number: 2 } });
