@@ -17,6 +17,6 @@ jobs:
       # Effective file permissions of manager vs. sandbox runner need real uids: run as root.
       # bubblewrap for the runner-uid sandbox test; Ubuntu 24.04 restricts unprivileged user
       # namespaces via AppArmor, the VPS (Debian) does not.
-      - run: sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo apt-get install -y bubblewrap && { sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true; }
       - run: sudo NORDBRISE_REQUIRE_ISOLATION_TESTS=1 "$(command -v node)" --test deploy/isolation.test.mjs
       - run: node scripts/check-size.mjs
