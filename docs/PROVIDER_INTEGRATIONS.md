@@ -66,6 +66,13 @@ es wird nichts nachgebaut.
     `environmentId` im Control Center ein.
 - **Kosten:** abgerechnet. Je Aufgabe setzt die Zentrale ein hartes `budget` (Obergrenze aus
   der Freigabe).
+- **Pflicht: geschützter Basis-Branch.** Der Agent hat über den Git-Proxy Schreibrecht auf das
+  Repository. Nur der Schutz des Basis-Branches hindert ihn daran, direkt auf `main` zu pushen
+  und so die Merge-Freigabe zu umgehen. Die Zentrale prüft deshalb vor jedem Start, ob der
+  Basis-Branch geschützt ist, und startet sonst nicht. Geprüft werden klassischer
+  Branch-Schutz oder ein Ruleset mit „Require a pull request before merging“ bzw. „Restrict
+  updates“. Bewegt sich der Basis-Branch während einer Aufgabe, steht das im Audit
+  (`cloud.task.base_moved`).
 - **Grenzen:** Beta-API. Den Pull Request legt die Zentrale selbst an.
 
 ### Claude Code / Codex / Gemini in GitHub Actions (Art A)

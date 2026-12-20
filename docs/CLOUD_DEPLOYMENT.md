@@ -187,7 +187,10 @@ Im Reiter **Cloud-Agenten** (Owner, mit Schlüssel):
 1. Zugänge setzen, z. B. `github_token`: ein fein-granularer GitHub-Token nur für die nötigen
    Repositories. Rechte: Contents read/write, Pull requests read/write, Actions read/write.
 2. „eingeschaltet“ anhaken, Obergrenze je Aufgabe und Höchstlaufzeit festlegen.
-3. Für GitHub Actions: die passende Vorlage aus `deploy/workflow-templates/` nach
+3. In jedem Projekt-Repository den Standard-Branch schützen: Settings → Rules → Ruleset mit
+   „Require a pull request before merging“. Für Managed Agents ist das Pflicht; die Zentrale
+   startet sonst nicht. Für alle anderen Wege ist es dringend empfohlen.
+4. Für GitHub Actions: die passende Vorlage aus `deploy/workflow-templates/` nach
    `.github/workflows/` des **Projekt**-Repositorys kopieren. Den Anbieter-Zugang dort als
    GitHub-Secret anlegen:
    - Claude mit Abo: `CLAUDE_CODE_OAUTH_TOKEN`, erzeugt mit `claude setup-token` auf dem eigenen
