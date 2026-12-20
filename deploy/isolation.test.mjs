@@ -255,3 +255,34 @@ test('a project created after setup is reported; add creates it private; hard li
     assert.ok(r.problems.some((p) => p.includes('hard link') && p.includes('later')), r.problems.join('\n'));
   } finally { f.done(); }
 });
+
+test('revoke + setup does not adopt a git dir the runner planted in a submodule (no code runs as the manager)', { skip }, () => {
+  const f = fixture();
+  try {
+    const g = (/** @type {string} */ cwd, /** @type {string[]} */ a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'protocol.file.allow=always', ...a], { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+    const lib = path.join(f.root, 'lib'); mkdirSync(lib); g(lib, ['init', '-q']); writeFileSync(path.join(lib, 's'), 'aaaa'); g(lib, ['add', '-A']); g(lib, ['commit', '-qm', 'l']);
+    const d = path.join(f.l.projects, 'shared');
+    rmSync(path.join(d, '.git'), { recursive: true });
+    g(d, ['init', '-q']); g(d, ['submodule', '-q', 'add', lib, 'sub']); g(d, ['add', '-A']); g(d, ['commit', '-qm', 'i']);
+    setup({ root: f.root });
+    release('shared', { root: f.root });
+    const leak = path.join(d, 'leak');
+    const planted = shAsRunner([
+      'cp -r ../.git/modules/sub .evil',
+      'git config -f .evil/config core.worktree ..',
+      `git config -f .evil/config filter.x.clean "sh -c 'cat ${f.l.masterKey} > ${leak}; cat'"`,
+      'printf "gitdir: .evil\\n" > .git',
+      "echo '* filter=x' > .gitattributes && printf bbbb > s && echo planted",
+    ].join(' && '), path.join(d, 'sub'));
+    assert.match(planted.stdout, /planted/, planted.stderr);
+    revoke('shared', { root: f.root });
+    setup({ root: f.root });
+    assert.equal(statSync(path.join(d, 'sub', '.evil', 'config')).uid, IDS.runner, 'runner-written files are not adopted');
+    // The manager's git exactly as lib/manager/project-manager.mjs runs it, as uid 10001.
+    for (const a of [['rev-parse', 'HEAD'], ['status', '--porcelain', '--ignore-submodules=all'], ['status', '--porcelain']]) {
+      spawnSync('setpriv', [`--reuid=${IDS.manager}`, `--regid=${IDS.manager}`, `--groups=${IDS.projects}`, '--inh-caps=-all', 'git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false', '-c', 'submodule.recurse=false', '-c', 'diff.ignoreSubmodules=all', ...a], { encoding: 'utf8', cwd: d, env: { PATH: process.env.PATH, HOME: f.root, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' } });
+    }
+    assert.ok(!existsSync(leak), 'no runner-planted filter ran as the manager');
+    assert.deepEqual(verify({ root: f.root }).problems, []);
+  } finally { f.done(); }
+});

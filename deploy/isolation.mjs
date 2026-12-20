@@ -127,8 +127,8 @@ function requireRunnerStopped(ids, o) {
  * O_NOFOLLOW), never through a path the runner could swap: no symlink is ever followed, not in
  * the last and not in an intermediate component. Sockets, fifos and devices are left alone.
  *
- * `mode(kind, rel, ownerBits)` returns [uid, gid, mode] for each node.
- * @param {string} dir @param {(kind: 'dir' | 'file', rel: string, own: number) => [number, number, number]} mode
+ * `mode(kind, rel, ownerBits, uid)` returns [uid, gid, mode] for each node (uid: its current owner).
+ * @param {string} dir @param {(kind: 'dir' | 'file', rel: string, own: number, uid: number) => [number, number, number]} mode
  */
 function setTree(dir, mode) {
   let n = 0;
@@ -139,7 +139,7 @@ function setTree(dir, mode) {
     const st = fstatSync(fd);
     const kind = st.isDirectory() ? 'dir' : st.isFile() ? 'file' : null;
     if (!kind) return;
-    const [uid, gid, m] = mode(kind, rel, st.mode & 0o700);
+    const [uid, gid, m] = mode(kind, rel, st.mode & 0o700, st.uid);
     fchownSync(fd, uid, gid);
     fchmodSync(fd, m);
     if (kind !== 'dir') return;
@@ -166,12 +166,18 @@ function gitPaths(dir) {
 const inGit = (rel, git) => git.some((g) => rel === g || rel.startsWith(`${g}/`));
 
 /**
- * Manager-only: everything 10001:10003, the project directory 0700.
+ * Manager-only: the project directory 0700. What the runner wrote stays the runner's: adopting it
+ * would turn runner-planted git config (e.g. a submodule's git dir) into the manager's own, which
+ * git then trusts. Everything else becomes 10001:10003.
  * @param {string} dir @param {typeof IDS} ids
  */
 function makePrivate(dir, ids) {
   chmodSync(dir, 0o700);
-  setTree(dir, (kind, rel, own) => [ids.manager, ids.projects, rel === '' ? 0o700 : kind === 'dir' ? 0o2750 : own | ((own & 0o500) >> 3)]);
+  setTree(dir, (kind, rel, own, uid) => {
+    if (rel === '') return [ids.manager, ids.projects, 0o700];
+    if (uid === ids.runner) return [ids.runner, ids.projects, kind === 'dir' ? 0o2770 : own | (own >> 3)];
+    return [ids.manager, ids.projects, kind === 'dir' ? 0o2750 : own | ((own & 0o500) >> 3)];
+  });
 }
 
 /**
@@ -264,9 +270,9 @@ function enumerate(dir) {
 
 /**
  * Expected access. `read` opens a file and reads a byte, or lists a directory; `write` creates and
- * removes a file in a directory.
+ * removes a file in a directory; `modify` opens a file for writing (changes nothing).
  * @param {{ root?: string }} o
- * @returns {{ who: 'runner' | 'manager', op: 'read' | 'write', path: string, expect: 'allowed' | 'denied', what: string }[]}
+ * @returns {{ who: 'runner' | 'manager', op: 'read' | 'write' | 'modify', path: string, expect: 'allowed' | 'denied', what: string }[]}
  */
 export function expectations(o = {}) {
   const l = layout(o.root);
@@ -286,7 +292,7 @@ export function expectations(o = {}) {
       x.push({ who: 'runner', op: 'read', path: d, expect: 'allowed', what: `released project ${e}` });
       x.push({ who: 'runner', op: 'write', path: d, expect: 'allowed', what: `released project ${e}` });
       for (const g of protectedGitPaths(realpathSync(d))) {
-        for (const f of enumerate(g)) if (f.dir) x.push({ who: 'runner', op: 'write', path: f.path, expect: 'denied', what: `git metadata of ${e} (the manager runs git there)` });
+        for (const f of enumerate(g)) x.push({ who: 'runner', op: f.dir ? 'write' : 'modify', path: f.path, expect: 'denied', what: `git metadata of ${e} (the manager runs git there)` });
         x.push({ who: 'runner', op: 'read', path: g, expect: 'allowed', what: `git metadata of ${e} (read-only in the sandbox)` });
       }
     } else {
@@ -307,7 +313,8 @@ const fs = require('node:fs'); const path = require('node:path');
 const ops = JSON.parse(process.argv[1]); const out = [];
 for (const o of ops) {
   try {
-    if (o.op === 'write') { const f = path.join(o.path, '.nordbrise-probe-' + process.pid); fs.writeFileSync(f, 'x', { flag: 'wx' }); fs.unlinkSync(f); }
+    if (o.op === 'modify') { fs.closeSync(fs.openSync(o.path, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)); }
+    else if (o.op === 'write') { const f = path.join(o.path, '.nordbrise-probe-' + process.pid); fs.writeFileSync(f, 'x', { flag: 'wx' }); fs.unlinkSync(f); }
     else if (fs.statSync(o.path).isDirectory()) fs.readdirSync(o.path);
     else { const fd = fs.openSync(o.path, 'r'); fs.readSync(fd, Buffer.alloc(1)); fs.closeSync(fd); }
     out.push('allowed');

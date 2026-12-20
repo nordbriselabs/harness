@@ -15,7 +15,9 @@ SupplementaryGroups=nordbrise-projects
 Environment=NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner
 # Fail closed: the runner does not start while the file permissions let it read the master key,
 # the manager data or an unreleased project ("+": this check runs as root, the runner does not).
+# It really opens every file of the manager data and of unreleased projects: allow time for that.
 ExecStartPre=+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs verify
+TimeoutStartSec=15min
 ExecStart=/opt/node22/bin/node /opt/nordbrise/bin/runner.mjs run
 Restart=always
 RestartSec=5

@@ -190,10 +190,11 @@ würde mit dem alten, womöglich bekannten Schlüssel verschlüsselt.
 2. Neuen Schlüssel erzeugen und die Zentrale neu starten:
 
    ```bash
-   nb stop manager
+   systemctl stop nordbrise-sandbox-runner && nb stop manager
    (umask 0277 && openssl rand -hex 32 > /etc/nordbrise/master.key.new) && mv /etc/nordbrise/master.key.new /etc/nordbrise/master.key
+   chown root:10001 /etc/nordbrise/master.key && chmod 0440 /etc/nordbrise/master.key
    /opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs setup
-   nb up -d manager
+   nb up -d manager && systemctl start nordbrise-sandbox-runner
    ```
 
 3. Neue Zugänge beim Anbieter erzeugen und im Control Center eintragen. Die neue Offline-Kopie
