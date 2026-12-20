@@ -2,8 +2,9 @@
 
 Das Control Center hat **nur** eine Anmeldung: WebAuthn mit einem Hardware-Schlüssel, mit PIN
 (User Verification) und Berührung (User Presence). Es gibt kein Passwort, auch nicht als
-Ausweichweg. Der private Schlüssel verlässt den Authenticator nie; der Server speichert nur den
-öffentlichen Schlüssel.
+Ausweichweg. Bei einem YubiKey verlässt der private Schlüssel das Gerät nie; der Server
+speichert nur den öffentlichen Schlüssel. Ob ein registrierter Schlüssel wirklich Hardware
+ist, prüft der Server nur über die Angaben des Authenticators (Grenze siehe Abschnitt 1).
 
 ## 1. Bibliothek und Prüfungen
 
@@ -31,6 +32,30 @@ Ausweichweg. Der private Schlüssel verlässt den Authenticator nie; der Server 
 - **Kein Ausspähen von Namen:** Für unbekannte Namen liefert die Anmeldung stabile
   Schein-Schlüssel-IDs. Unbekannte und bekannte Namen sehen gleich aus.
 
+### Grenze: Herkunft des Schlüssels wird nicht kryptografisch belegt
+
+„Nur gerätegebunden“ prüft der Server über die Flags, die der Authenticator selbst meldet
+(Backup-fähig / gesichert). Eine Attestierung wird angefragt, aber **nicht gegen
+Hersteller-Zertifikate geprüft**:
+
+- kein FIDO-Metadata-Service;
+- keine Liste erlaubter Modelle (AAGUID);
+- `none` und Selbst-Attestierung werden angenommen.
+
+Ein Software-Authenticator, der sich als Einzelgerät ausgibt, kann sich deshalb registrieren.
+Das gilt für den Owner und für eingeladene Personen. Der Schutz vor Phishing (Bindung an Origin
+und RP-ID) bleibt davon unberührt.
+
+Mitigation:
+
+- Einladungslinks nur über einen sicheren Kanal weitergeben. Sie gelten einmal und nur
+  30 Minuten.
+- Die Schlüsselliste im Reiter „Sicherheit“ regelmäßig prüfen. Unbekannte Schlüssel sofort
+  widerrufen.
+
+Geplant als Ausbau: Attestierung gegen die Wurzelzertifikate von Yubico erzwingen. Das braucht
+`SettingsService` aus der Bibliothek, der im aktuellen Bundle nicht exportiert ist.
+
 ## 2. Schlüsselverwaltung
 
 - Bei der Einrichtung werden **zwei** Schlüssel verlangt: Haupt- und Backup-Schlüssel. Danach
@@ -53,14 +78,16 @@ Ausweichweg. Der private Schlüssel verlässt den Authenticator nie; der Server 
 | CSRF | Jeder POST braucht den Header `x-csrf-token` mit dem Token der Sitzung. Zusätzlich gelten `SameSite=Strict` sowie Origin- und `Sec-Fetch-Site`-Prüfung. |
 | Rotation | Jede Anmeldung erzeugt eine neue Sitzung. Jede Bestätigung (Step-up) tauscht den Token. |
 | Ablauf | Nach Leerlauf 30 min und absolut nach 12 h (`manager.sessionIdleMinutes`, `sessionMaxHours`). |
-| Widerruf | Abmelden. „Andere Sitzungen beenden“ und Widerruf durch den Owner sind kritische Aktionen. Höchstens 10 Sitzungen je Person; die älteste fällt weg. |
+| Widerruf | Abmelden und „Andere eigene Sitzungen beenden“ gehen ohne Bestätigung (sie nehmen nur Zugang weg). Sitzungen anderer Personen widerrufen ist eine kritische Aktion (Owner, mit Schlüssel). Höchstens 10 Sitzungen je Person; die älteste fällt weg. |
 | Drosselung | Fehlgeschlagene Anmeldungen je Adresse: 5 frei, dann 30 s, verdoppelt bis 15 min. Es gibt keine globale Sperre, damit niemand den Owner aussperren kann. |
 | Sonstige Header | strenge CSP ohne Inline-Skript, `X-Frame-Options: DENY`, HSTS im Server-Modus, `Referrer-Policy: no-referrer`. |
 
 ## 4. Bestätigung kritischer Aktionen (Step-up)
 
 Diese Aktionen brauchen die Owner-Rolle **und** eine frische WebAuthn-Bestätigung, die an genau
-diese Aktion gebunden ist. Die Bestätigung gilt 2 Minuten und genau einmal:
+diese Aktion gebunden ist. Wo es ein Ziel gibt, gilt sie auch nur für genau dieses Ziel: diese
+Freigabe, diese Person, diesen Schlüssel, diesen Runner, dieses Projekt, diese Sitzung. Die
+Bestätigung gilt 2 Minuten und genau einmal:
 
 | Aktion | Bedeutung |
 |---|---|
