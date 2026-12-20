@@ -1263,3 +1263,27 @@ describe('GitHub porcelain is replaced by gh-read.mjs and gh-write.mjs (GraphQL/
     }
   });
 });
+
+describe('AI Control Center and the generic runtime', () => {
+  it('lets agents read the Control Center but not change it', () => {
+    for (const c of ['status', 'providers', 'agents', 'assignments', 'runs', 'route --agent reviewer', 'recommend']) {
+      allowed(`node .claude/harness/bin/ai.mjs ${c}`);
+    }
+    allowed('node .claude/harness/bin/ai.mjs');
+    for (const c of ['set policy.allowBilledApi true', 'enable openai', 'disable claude', 'serve', 'bench', 'credentials set openai', 'providers test claude', 'providers check openai']) {
+      assert.match(blocked(`node .claude/harness/bin/ai.mjs ${c}`), /agents only read/);
+    }
+  });
+  it('allows the generic runtime entry point', () => allowed('node .claude/harness/bin/agent-run.mjs reviewer --task-file /tmp/t.md'));
+  it('keeps the vendored lib/ out of direct execution', () => {
+    assert.match(blocked('node .claude/harness/lib/config.mjs'), /rule/);
+  });
+  it('blocks reads of the credential store and state', () => {
+    assert.match(blocked('cat ~/.config/nordbrise-harness/credentials.json'), /credential store/);
+    assert.match(blocked('cat /home/u/.nordbrise-harness/x/audit.jsonl'), /credential store/);
+  });
+  it('blocks writes to the AI config, a rule file', () => {
+    const v = decide({ tool_name: 'Write', tool_input: { file_path: '/repo/.claude/harness.config.json' } }, makeDeps());
+    assert.equal(v.allow, false);
+  });
+});

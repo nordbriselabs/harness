@@ -501,6 +501,12 @@ function checkNode(args, ctx) {
     return rest.length === 0 ? ALLOW : deny('sync.mjs takes no arguments.');
   }
   if (tool === 'install.mjs') return deny('install.mjs is for the founder; agents update the harness with sync.mjs.');
+  if (tool === 'ai.mjs') {
+    // The Control Center changes the config (a rule file) and credentials: agents only read it.
+    const read = ['status', 'providers', 'agents', 'assignments', 'runs', 'route', 'recommend'];
+    return read.includes(rest[0] ?? 'status') && !(rest[0] === 'providers' && rest.length > 1)
+      ? ALLOW : deny('ai.mjs: agents only read (status, providers, agents, assignments, runs, route, recommend); changes, tests, benchmarks and the UI are the founder\'s.');
+  }
   if (inside(binDir, abs) !== null && !/(^|\/)\.\.(\/|$)/.test(script)) return ALLOW;
   const problem = projectFileProblem(script, ctx);
   return problem ? deny(`node: ${problem}`) : ALLOW;
@@ -626,6 +632,7 @@ function checkCommand(command, cwd, deps) {
     for (const w of [...segment.words, ...segment.redirects.map((r) => r.target)]) {
       if (w === '[[') return deny('[[ … ]] is not allowed; use [ … ] or test.');
       if (w.startsWith('~') && w !== '~' && !w.startsWith('~/')) return deny(`"${w}": only ~ and ~/… are allowed.`);
+      if (/nordbrise-harness|credentials\.json/i.test(w)) return deny('the AI layer\'s credential store and state are the founder\'s; agents read the Control Center only through node .claude/harness/bin/ai.mjs status.');
     }
   }
   let cwds = [cwd];
@@ -1126,8 +1133,8 @@ export function repoFromUrl(url) {
   return `${match[1]}/${match[2]}`;
 }
 
-/** @param {string} projectDir @returns {Deps} */
-function realDeps(projectDir) {
+/** Real dependencies of decide() (also used by the generic runtime's tool layer). @param {string} projectDir @returns {Deps} */
+export function realDeps(projectDir) {
   /** @param {string[]} args @param {string} cwd */
   const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 5000 }).trim();
   return {

@@ -12,8 +12,8 @@ prüfen und mergen selbst. Du steuerst über die Leitlinie und die Milestone-Vor
   statt den PR bis zum nächsten Lauf liegen zu lassen. Kennzahlen dazu:
   `node .claude/harness/bin/metrics.mjs` (siehe `docs/performance.md`).
 - Jeder Lauf schreibt einen kurzen Bericht ins Issue „Autopilot“, ohne Push.
-- Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in
-  2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
+- Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in 2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
+- Modelle pro Agent: `.claude/harness.config.json` (Standard: Claude-Abo wie bisher), siehe `docs/ai-layer.md`.
 - Ein Guard blockiert Gefährliches: Force-Push, Tags, Releases, Repo-Einstellungen, Websuche und
   Änderungen an Regel-Dateien. Die Agents lesen Issues und Kommentare nur von dir (`Waschndolos`)
   und vom Bot (`nordbrise-agent`). Text von anderen sehen sie nicht.

@@ -93,6 +93,14 @@ describe('install', () => {
       assert.deepEqual(e.hooks, [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/harness/hooks/guard-entry.mjs"' }]);
     }
   });
+  it('vendors lib/ recursively without tests and without lib/testing/', () => {
+    const harness = makeHarness({ 'lib/config.mjs': 'c\n', 'lib/config.test.mjs': 't\n', 'lib/providers/openai-compatible.mjs': 'o\n', 'lib/providers/openai-compatible.test.mjs': 't\n', 'lib/testing/http-mock.mjs': 'm\n', 'lib/notes.md': 'n\n' });
+    const project = tmp('project');
+    install({ harnessDir: harness, projectDir: project, version: V1 });
+    const manifest = readFileSync(path.join(project, '.claude/harness/MANIFEST'), 'utf8').split('\n').filter((l) => l.includes('/lib/'));
+    assert.deepEqual(manifest, ['.claude/harness/lib/config.mjs', '.claude/harness/lib/providers/openai-compatible.mjs']);
+  });
+
   it('copies hooks/guard-entry.mjs', () => {
     const projectDir = tmp('project');
     install({ harnessDir: makeHarness({ 'hooks/guard-entry.mjs': 'entry\n' }), projectDir, version: V1 });
