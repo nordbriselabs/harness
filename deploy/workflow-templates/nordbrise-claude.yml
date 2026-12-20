@@ -4,8 +4,9 @@
 # NORDbrise manager never writes workflow files. The manager only dispatches it (workflow_dispatch)
 # after the owner approved the task, and follows the run through the GitHub REST API.
 #
-# Credential: CLAUDE_CODE_OAUTH_TOKEN (created with `claude setup-token`; uses your own
-# Claude subscription, the officially supported way for GitHub Actions) or ANTHROPIC_API_KEY (billed).
+# Credential: CLAUDE_CODE_OAUTH_TOKEN only (created with `claude setup-token`; uses your own
+# Claude subscription, the officially supported way for GitHub Actions). No API key on purpose:
+# this route is listed as not billed, so it must never fall back to billed API usage.
 # It stays a GitHub secret of this repository; the manager never sees it.
 #
 # Isolation:
@@ -67,15 +68,14 @@ jobs:
         with:
           prompt: ${{ inputs.prompt }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           # File tools only. Allowing Bash (for tests) runs project code next to the model
           # credential; add it deliberately, e.g. "Bash(npm test)".
           claude_args: --allowedTools "Read,Edit,Write,Glob,Grep" --max-turns 60
       - name: Collect the changes as a patch
         run: |
-          git add -A
-          git diff --cached --binary > "$RUNNER_TEMP/nordbrise.patch"
+          git -c core.fsmonitor=false -c core.hooksPath=/dev/null add -A
+          git -c core.fsmonitor=false diff --cached --binary --no-ext-diff --no-textconv > "$RUNNER_TEMP/nordbrise.patch"
           wc -c "$RUNNER_TEMP/nordbrise.patch"
       - uses: actions/upload-artifact@v6
         with:

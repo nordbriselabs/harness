@@ -69,8 +69,8 @@ jobs:
           upload_artifacts: false
       - name: Collect the changes as a patch
         run: |
-          git add -A
-          git diff --cached --binary > "$RUNNER_TEMP/nordbrise.patch"
+          git -c core.fsmonitor=false -c core.hooksPath=/dev/null add -A
+          git -c core.fsmonitor=false diff --cached --binary --no-ext-diff --no-textconv > "$RUNNER_TEMP/nordbrise.patch"
           wc -c "$RUNNER_TEMP/nordbrise.patch"
       - uses: actions/upload-artifact@v6
         with:

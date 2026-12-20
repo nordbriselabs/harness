@@ -21,7 +21,7 @@ echten Einsatz eines Anbieters ist ein Live-Test mit kleinem Budget nötig (sieh
 | Anbieter | Art | Ohne PC | Angebunden | Abrechnung |
 |---|---|---|---|---|
 | Claude Managed Agents (Anthropic) | A | ja | ja | abgerechnet (Tokens + Sitzungslaufzeit) |
-| Claude Code in GitHub Actions | A | ja | ja | Claude-Abo (OAuth-Token) **oder** API-Schlüssel; Actions-Minuten |
+| Claude Code in GitHub Actions | A | ja | ja | Claude-Abo (OAuth-Token); Actions-Minuten |
 | Codex in GitHub Actions | A | ja | ja | OpenAI-API abgerechnet; Actions-Minuten |
 | Gemini CLI in GitHub Actions | A | ja | ja | Gemini-API (Freikontingent, sonst abgerechnet); Actions-Minuten |
 | API-Provider (anthropic, openai, google, xai, deepseek) | B | ja | ja (Phase 1/2) | abgerechnet, standardmäßig aus |
@@ -87,8 +87,10 @@ es wird nichts nachgebaut.
   - Codex läuft mit `sandbox: workspace-write` und `safety-strategy: drop-sudo`.
 - **Zugang:** Die Zentrale braucht nur `github_token` für Dispatch und Status. Der
   Modell-Zugang liegt als GitHub-Secret im Repository und erreicht die Zentrale nie:
-  - `CLAUDE_CODE_OAUTH_TOKEN` aus dem eigenen Claude-Abo (`claude setup-token`) oder
-    `ANTHROPIC_API_KEY`;
+  - `CLAUDE_CODE_OAUTH_TOKEN` aus dem eigenen Claude-Abo (`claude setup-token`). Die Vorlage
+    nimmt bewusst keinen `ANTHROPIC_API_KEY`: Dieser Weg gilt als nicht abgerechnet und darf nie
+    still auf API-Kosten wechseln. Wer über die API abrechnen will, nimmt Managed Agents;
+    dort sind Freigabe und Budget Pflicht.
   - `OPENAI_API_KEY`;
   - `GEMINI_API_KEY`.
 - **Kosten:** Mit dem Claude-Abo entstehen keine Zusatzkosten. Codex und Gemini werden über die
