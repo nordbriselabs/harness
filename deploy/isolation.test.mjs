@@ -157,7 +157,14 @@ test('as the runner uid, the sandbox works in a released project and cannot open
     }
     setup({ root: f.root });
     release('shared', { root: f.root });
-    const sandbox = path.join(here, '..', 'lib', 'runner', 'sandbox.mjs');
+    // The checkout may sit under a home the runner uid cannot traverse (CI: /home/runner is 0750),
+    // so run a copy from a world-readable directory. sandbox.mjs imports only node: built-ins.
+    // The copy lives in the fixture root (0755 under the temp dir) and goes away with it.
+    const lib = path.join(f.root, 'lib');
+    mkdirSync(lib, { mode: 0o755 });
+    chmodSync(lib, 0o755);
+    const sandbox = path.join(lib, 'sandbox.mjs');
+    writeFileSync(sandbox, readFileSync(path.join(here, '..', 'lib', 'runner', 'sandbox.mjs')), { mode: 0o644 });
     /** @param {string} dir @param {string} command */
     const runAsRunner = (dir, command) => {
       const js = `import(${JSON.stringify(sandbox)}).then(async (m) => { const r = await m.runSandboxed({ projectDir: ${JSON.stringify(dir)}, command: ${JSON.stringify(command)} }); process.stdout.write(JSON.stringify(r)); })`;
