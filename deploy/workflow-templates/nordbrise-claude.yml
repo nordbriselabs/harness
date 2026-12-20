@@ -1,0 +1,112 @@
+# NORDbrise cloud task: Claude Code (anthropics/claude-code-action) in GitHub Actions.
+#
+# A person copies this file to .github/workflows/nordbrise-claude.yml in the project repository; the
+# NORDbrise manager never writes workflow files. The manager only dispatches it (workflow_dispatch)
+# after the owner approved the task, and follows the run through the GitHub REST API.
+#
+# Credential: CLAUDE_CODE_OAUTH_TOKEN (created with `claude setup-token`; uses your own
+# Claude subscription, the officially supported way for GitHub Actions) or ANTHROPIC_API_KEY (billed).
+# It stays a GitHub secret of this repository; the manager never sees it.
+#
+# Isolation:
+# - The agent job has a read-only GITHUB_TOKEN and a checkout without stored credentials: the
+#   agent cannot push, merge or change the repository. Its changes leave the job only as a patch.
+# - The push job (contents: write, no agent, no model credential) applies the patch and pushes it
+#   to the task branch only. Patches touching .github/ are refused. Nothing is merged here:
+#   merging happens only after a separate approval in the Control Center.
+# - Inputs reach shell steps only through environment variables (no ${{ }} in run:).
+name: nordbrise-claude
+run-name: nordbrise ${{ inputs.task_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: NORDbrise cloud task id
+        required: true
+        type: string
+      prompt:
+        description: Task with the NORDbrise rules in front
+        required: true
+        type: string
+      branch:
+        description: Task branch (created by the manager, nordbrise/...)
+        required: true
+        type: string
+      base:
+        description: Base branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nordbrise-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check inputs
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          [[ "$TASK_ID" =~ ^ct_[0-9a-f]{12}$ ]] || { echo "invalid task id"; exit 1; }
+          [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@v1
+        with:
+          prompt: ${{ inputs.prompt }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          # File tools only. Allowing Bash (for tests) runs project code next to the model
+          # credential; add it deliberately, e.g. "Bash(npm test)".
+          claude_args: --allowedTools "Read,Edit,Write,Glob,Grep" --max-turns 60
+      - name: Collect the changes as a patch
+        run: |
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/nordbrise.patch"
+          wc -c "$RUNNER_TEMP/nordbrise.patch"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nordbrise-patch
+          path: ${{ runner.temp }}/nordbrise.patch
+          retention-days: 7
+          if-no-files-found: error
+
+  push:
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: nordbrise-patch
+          path: ${{ runner.temp }}/patch
+      - name: Push the changes to the task branch only
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
+          P="$RUNNER_TEMP/patch/nordbrise.patch"
+          if [ ! -s "$P" ]; then echo "no changes"; exit 0; fi
+          if git apply --numstat "$P" | cut -f3 | grep -qE '^\.github/'; then echo "the patch touches .github/; refused"; exit 1; fi
+          git apply --index "$P"
+          git -c user.name="nordbrise-agent" -c user.email="nordbrise-agent@users.noreply.github.com" commit -q -m "nordbrise: $TASK_ID"
+          git push origin "HEAD:refs/heads/$BRANCH"
