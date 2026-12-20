@@ -198,7 +198,7 @@ export async function main(argv, deps = {}) {
         if (!t) throw new Error(`task ${a} not found`);
         return { code: 0, stdout: json({ task: t, children: children(mgr.repo, a).map((c) => ({ id: c.id, status: c.status, title: c.title })), executions: mgr.repo.collection('executions').list((e) => e.taskId === a) }), stderr: '' };
       }
-      case 'approvals': return { code: 0, stdout: json(overview(mgr).approvals.filter((/** @type {any} */ a) => a.status === 'pending').map((/** @type {any} */ a) => ({ id: a.id, what: a.explanation.what, project: a.explanation.project, systems: a.explanation.systems, cost: a.explanation.cost, reversible: a.explanation.reversible, expiresAt: a.expiresAt }))), stderr: '' };
+      case 'approvals': return { code: 0, stdout: json(overview(mgr).approvals.filter((/** @type {any} */ a) => a.status === 'pending').map((/** @type {any} */ a) => ({ id: a.id, what: a.explanation.what, command: a.explanation.command, project: a.explanation.project, systems: a.explanation.systems, cost: a.explanation.cost, reversible: a.explanation.reversible, expiresAt: a.expiresAt }))), stderr: '' };
       case 'approve': case 'reject': case 'changes': case 'decide': {
         const { f, pos } = flags(rest);
         const decision = cmd === 'decide' ? pos[1] : { approve: 'approve', reject: 'reject', changes: 'request_changes' }[cmd];

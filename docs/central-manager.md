@@ -94,8 +94,12 @@ Aufgaben haben eine Lease; nach einem Absturz oder Neustart werden sie wieder ei
 6. Der Scheduler startet bereite Teilaufgaben auf einem Runner. Der Spezialist arbeitet nur mit
    seinen Werkzeugen in seinem Projekt und liefert einen JSON-Bericht.
 7. `verify.mjs` prüft: Lauf beendet, Bericht gültig, mindestens eine Datei gelesen, behauptete
-   Lesevorgänge im Werkzeugprotokoll, jede zitierte Stelle existiert (Datei im Projekt, Zeile,
-   Zitat), bei Änderungen laufen die Projekt-Checks grün.
+   Lesevorgänge im Werkzeugprotokoll (nur erfolgreiche Aufrufe zählen), jede zitierte Stelle
+   existiert (Datei im Projekt, Zeile, Zitat von mindestens 8 Zeichen an dieser Zeile ±1). Hat
+   der Lauf Dateien geändert – über die Schreibwerkzeuge oder über Befehle (Vergleich von Größe
+   und Änderungszeit aller Projektdateien vor und nach dem Lauf) –, müssen die Projekt-Checks
+   grün laufen; das geht nur, wenn du das Ausführen von Befehlen für genau diesen Lauf
+   freigegeben hast.
 8. Der Projektmanager sammelt die Berichte, merkt sich schwere Befunde im Projektgedächtnis
    (unbestätigt) und schließt die Projektaufgabe nur, wenn alles geprüft ist.
 9. Die Zentrale fasst alle Projekte zu **einem** Bericht zusammen (wichtigste Befunde über alle
@@ -135,8 +139,10 @@ löschbar (Grabstein ohne Text).
 - **Status:** Reiter „Provider“ bzw. `manager.mjs providers`: Anmeldeweg, Abrechnung, Status
   (`unchecked`, `ok`, `missing`, `expired-or-invalid`, `refused`, `not-needed`), Rate-Limit bis.
   „Prüfen“ fragt nur den Anmeldestatus bzw. die Modellliste ab, ohne Projektdaten.
-- Spezialisten sehen **nie** Zugangsdaten: Befehle laufen mit leerem Temp-`HOME` und
-  `XDG_CONFIG_HOME`, ohne API-Key-Variablen; Ausgaben werden geschwärzt.
+- Spezialisten sehen **nie** Zugangsdaten: Befehle laufen mit leerem Temp-`HOME`,
+  `XDG_CONFIG_HOME` und `TMPDIR` und bekommen nur eine Allowlist von Variablen (`PATH`, `LANG`,
+  `LC_ALL`, `LC_CTYPE`, `TZ`, `TERM`) – keine Tokens, keine OAuth- oder API-Keys; Ausgaben
+  werden geschwärzt.
 
 ## 5. Sicherheitsmodell
 
@@ -145,12 +151,19 @@ löschbar (Grabstein ohne Text).
 | Klasse | Beispiele | Mögliche Modi | Standard |
 |---|---|---|---|
 | `read` | `read_file`, `list_files`, `search` | erlaubt / verboten | erlaubt |
-| `execute` | `run_command` (Tests, Linter) | verboten / mit Freigabe / erlaubt | verboten |
-| `modify` | `write_file`, `edit_file` | verboten / mit Freigabe / erlaubt | verboten |
+| `execute` | `run_command` (Tests, Linter) | verboten / mit Freigabe (je Lauf) | verboten |
+| `modify` | `write_file`, `edit_file`, Befehle mit `>`, `cp`, `mv`, `touch`, `sed -i` … | verboten / mit Freigabe / erlaubt | verboten |
 | `git` | `git commit`, `git switch` | verboten / mit Freigabe | verboten |
-| `network` | `git push/fetch`, `curl`, `npm install` | nur verboten | verboten |
+| `network` | `git push/fetch`, `curl`, `npx`, `npm install`, `python -m pip`, `pnpm --filter x install` … | nur verboten | verboten |
 | `destructive` | `rm -rf`, `git reset --hard` | verboten / mit Freigabe (einmalig, exakt) | verboten |
 | `billable` | abgerechnete Modellaufrufe | verboten / mit Freigabe | verboten |
+
+**Befehle sind Code.** `execute` heißt: Der Spezialist führt Projektcode (Tests, Skripte) mit
+deinen Benutzerrechten aus. Darum gibt es dafür keinen Modus „erlaubt“, sondern immer eine
+Freigabe je Lauf. Ein Befehl wird über **alle** Teile einer Kette eingestuft (`&&`, `;`, `|`):
+Netzwerk irgendwo → `network` (immer verboten), dann destruktiv, dann `modify`, `git`,
+`execute`. Ersetzungen (`$(…)`), Subshells, Heredocs und Hintergrundprozesse sowie Befehle über
+2000 Zeichen gelten als destruktiv.
 
 Ein neu registriertes Projekt darf **nur lesen**. Jede Erweiterung vergibst du ausdrücklich; sie
 wird mit wer/wann gespeichert. Jeder Werkzeugaufruf durchläuft nacheinander: Projektmodus →
@@ -165,7 +178,15 @@ Werkzeuge, Beschreibung, Pfad, Runner), läuft ab (Standard 24 h), wird ungülti
 Projekt wesentlich ändert (Ort, Rechte, Runner), und erklärt: was passiert, welches Projekt,
 welche Systeme und Dateien, Kosten, Umkehrbarkeit. Entscheidungen: Freigeben, Ablehnen, Änderung
 verlangen (mit Kommentar), Pausieren, Abbrechen. Die zentrale Policy prüft beim Freigeben noch
-einmal (kein `billable` ohne erlaubte Abrechnung, nie `network`, nur registrierte Projekte).
+einmal (kein `billable` ohne erlaubte Abrechnung, nie `network` – auch nicht, wenn ein Befehl
+nur in einem Kettenglied ins Netz geht –, nur registrierte Projekte).
+
+Vor jedem Start prüft der Scheduler, ob die Freigabe **noch genau zu diesem Lauf passt** (gleicher
+Hash über Spezialist, Klassen, Werkzeuge, Beschreibung, Pfad, Runner). Passt sie nicht mehr,
+läuft nichts; die Teilaufgabe wartet auf eine neue Freigabe. Auch die Werkzeuge selbst zählen
+gewährte Klassen nur bei gültiger Freigabe. Rückmeldungen eines abgelehnten Versuchs ändern die
+Beschreibung nicht (sie gehen getrennt an den nächsten Versuch), damit eine Wiederholung keine
+neue Freigabe braucht. Destruktive Befehle zeigt die Freigabe **vollständig** an, nie gekürzt.
 
 ### Bedrohungen und Gegenmaßnahmen
 
@@ -173,9 +194,10 @@ einmal (kein `billable` ohne erlaubte Abrechnung, nie `network`, nur registriert
 |---|---|
 | Prompt-Injection in Projektdateien | Dateien sind Daten; nur du und die Registry legen Aufgaben an; Spezialisten haben keine Werkzeuge für Aufgaben, Freigaben oder andere Projekte; der Security-Reviewer meldet solche Texte als Befund. |
 | Zugriff auf ein anderes Projekt | Sandbox je Projekt (realpath, keine Symlinks hinaus, Geheimnis-Dateien unlesbar); Projektordner dürfen sich nicht überlappen und nie `~`, `/`, `~/.ssh`, `~/.config` oder den Zentralordner enthalten. |
-| Zugangsdaten abgreifen | Temp-`HOME`, gescrubbte Umgebung, Schwärzung in Ablage, Audit und Antworten. |
+| Zugangsdaten abgreifen | Temp-`HOME`, Umgebung nur aus einer Allowlist, Schwärzung in Ablage, Audit und Antworten. |
+| Befehl schreibt am Rechtemodell vorbei | Umleitungen und Datei-Befehle zählen als `modify`; Änderungen durch Befehle werden per Datei-Vergleich erkannt und brauchen grüne Checks. |
 | Fremde Webseite ruft die API | nur 127.0.0.1; Host-, Origin- und `Sec-Fetch-Site`-Prüfung; Bearer-Header statt Cookie (kein CSRF); strenge CSP; `X-Frame-Options: DENY`. |
-| Passwort raten | scrypt-Hash (N=2^15) mit Salz, Datei 0600; nach 3 Fehlversuchen Sperre ab 30 s, verdoppelt bis 15 min. |
+| Passwort raten | scrypt-Hash (N=2^15) mit Salz, Datei 0600; immer nur eine Prüfung zugleich (parallele Versuche werden abgewiesen); nach 3 Fehlversuchen Sperre ab 30 s, verdoppelt bis 15 min. |
 | Gestohlene Sitzung | Token nur im `sessionStorage` des Tabs, im Speicher nur als SHA-256; Ablauf nach Leerlauf (30 min) und absolut (12 h); Abmelden; Neustart beendet alle Sitzungen. |
 | Missbrauch / Überlast | Rate-Limits je Sitzung (300/min, Chat 20/min, Provider-Prüfung 10/min), 64 KiB Body-Limit, globale und Projekt-Limits für Agents. |
 | Stille Kosten | `billable` standardmäßig verboten; Codex nur mit Abo-Login; kein automatischer Wechsel. |
@@ -186,6 +208,14 @@ einmal (kein `billable` ohne erlaubte Abrechnung, nie `network`, nur registriert
 `node bin/manager.mjs serve` lauscht nur auf 127.0.0.1 (Standard-Port 4780). Ohne Passphrase
 startet der Server nicht. Die Oberfläche rendert alles mit `textContent`, lädt nichts von außen
 und hat kein Inline-Skript.
+
+Die Oberfläche ist ein dunkles Sci-Fi-HUD (eigenes Design): animierter Kern, der beim Arbeiten
+schneller dreht und bei offenen Freigaben amber leuchtet, Anzeigen für erledigte Aufgaben,
+geprüfte Ausführungen, aktive Agents und offene Freigaben, Startsequenz nach der Anmeldung.
+**Stimme** (Knopf „Stimme an/aus“, standardmäßig aus): liest Antworten der Zentrale vor, aber nur
+mit einer lokal installierten deutschen Stimme des Browsers (`localService`); gibt es keine,
+bleibt sie stumm – es geht kein Text an einen Sprachdienst. `prefers-reduced-motion` schaltet
+die Animationen ab.
 
 ## 6. Runner
 
@@ -289,9 +319,11 @@ node bin/manager.mjs demo --live     # wie oben, aber mit deinen echten Provider
 ```
 
 Die Demo legt zwei Projekte an: *Website* (nur Lesen; enthält eval, innerHTML, ein Demo-Passwort,
-eine HTTP-Adresse und eine Prompt-Injection) und *API* (Lesen + Tests ausführen; leerer
-`catch`). Ablauf: Control Center öffnen → anmelden → „Review all my projects and identify the
-biggest technical risks.“ → zwei Projektmanager → sechs Spezialisten → Prüfung → ein Bericht.
+eine HTTP-Adresse und eine Prompt-Injection) und *API* (Lesen + Tests ausführen nach
+Freigabe; leerer `catch`). Ablauf: Control Center öffnen → anmelden → „Review all my projects and
+identify the biggest technical risks.“ → zwei Projektmanager → sechs Spezialisten → Freigabe für
+die Tests der API (mit `--serve` gibst du sie im Reiter „Freigaben“, offline gibt sie der
+Demo-Nutzer sichtbar im Protokoll) → Prüfung → ein Bericht.
 Offline ersetzt ein geskriptetes Modell (`lib/testing/scripted-model.mjs`) den Provider; alles
 andere (Router, Laufzeit, Werkzeuge, Guard, Sandbox, Prüfung, Ablage) ist echt. Der Bericht sagt,
 dass das Modell heuristisch war. Die Demo fasst weder deinen Zentralordner noch echte Projekte an.
@@ -301,9 +333,16 @@ dass das Modell heuristisch war. Die Demo fasst weder deinen Zentralordner noch 
 - **Codex nicht live geprüft:** Der Adapter folgt der Hilfe und den Ereignisnamen der Codex CLI
   0.179.0; ohne ChatGPT-Login hier nicht gegen den Dienst getestet. Deshalb aus und nicht auf
   der Allowlist.
-- **Ausgeführte Befehle:** `run_command` läuft unter Guard und Sandbox, aber der Code des
-  Projekts (z. B. Tests) läuft mit deinen Rechten und könnte absolute Pfade außerhalb des
-  Projekts lesen. Darum ist `execute` standardmäßig verboten und braucht deine Erlaubnis.
+- **Ausgeführte Befehle:** `run_command` läuft unter Guard und Sandbox, mit Temp-`HOME` und
+  ohne Zugangsdaten in der Umgebung, aber der Code des Projekts (z. B. Tests) läuft mit deinen
+  Rechten und könnte absolute Pfade außerhalb des Projekts lesen oder schreiben, ohne dass das
+  Rechtemodell es sieht (es gibt keine Betriebssystem-Isolation ohne zusätzliche Software).
+  Darum ist `execute` standardmäßig verboten und braucht für jeden Lauf deine Freigabe. Gib sie
+  nur für Projekte, deren Code du vertraust.
+- **Einstufung von Befehlen** ist eine Liste bekannter Programme; ein unbekanntes Programm, das
+  selbst ins Netz geht, wird als `execute` eingestuft. Deshalb ist `execute` freigabepflichtig.
+- **Datei-Vergleich** nutzt Größe und Änderungszeit, ohne `.git` und `node_modules`, bis 20 000
+  Dateien; darüber gilt der Lauf als „geändert, unbekannt was“ und braucht grüne Checks.
 - **Keine Pushes, keine PRs aus der Zentrale:** Netzwerk ist gesperrt. Änderungen bleiben im
   Arbeitsordner des Projekts.
 - **Gedächtnissuche** ist wortbasiert (keine Embeddings: keine Abhängigkeit, kein Netzwerk).
@@ -315,7 +354,7 @@ dass das Modell heuristisch war. Die Demo fasst weder deinen Zentralordner noch 
 
 ## 13. Testergebnisse
 
-`node --test` im Harness-Wurzelordner (Stand dieses Branches): **1161 Tests, 1155 bestanden,
+`node --test` im Harness-Wurzelordner (Stand dieses Branches): **1165 Tests, 1159 bestanden,
 0 fehlgeschlagen, 6 übersprungen** (die 6 Überspringer sind wie in Phase 1 Live-Tests ohne
 Zugang). `node scripts/check-size.mjs`: grün. Phase-1-Suite: keine Regression (zwei Assertions
 wurden für den neuen Provider `codex` angepasst).
@@ -332,5 +371,13 @@ und echter Ablage; nur das Modell ist geskriptet):
 | `bin/manager.test.mjs` | CLI: autonome Läufe abgelehnt, passwd/serve, Projekte, Chat, Freigaben, Gedächtnis, Stopp |
 | `bin/install.test.mjs` | Zentrale wird nicht in Projekte kopiert |
 
-Zusätzlich im Browser (Chromium, headless) geprüft: Anmeldung, Chat bis zum Bericht, alle Reiter,
-Projektansicht; keine Konsolenfehler außer dem absichtlich falschen Login.
+Zusätzlich im Browser (Chromium, headless) geprüft: Anmeldung, Startsequenz, Chat bis zur
+Freigabe, Freigabe im Reiter „Freigaben“, Bericht, alle Reiter, Projektansicht, Handy-Breite;
+keine Konsolenfehler.
+
+Ein unabhängiges Sicherheits-Review dieses Branches fand sieben Punkte (Befehle konnten über
+Umleitungen, Kettenglieder oder Umgebungsvariablen am Rechtemodell vorbei, gekürzte Anzeige
+destruktiver Befehle, Checks ohne Freigabe, Freigaben nach Änderungen nicht neu geprüft,
+Befehls-Änderungen ohne Prüfung, parallele Login-Versuche, zu kurze Zitate als Beleg). Alle sind
+behoben und haben eigene Tests in `execution-parts.test.mjs`, `integration.test.mjs` und
+`server.test.mjs`.
