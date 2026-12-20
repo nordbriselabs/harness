@@ -175,7 +175,9 @@ damit nur im Sandbox-Runner. Ist keiner verbunden, werden sie verweigert und nic
 Server ausgeführt.
 
 Projekte, die auf dem Server bearbeitet werden, liegen unter `/srv/nordbrise/projects/<name>`
-(im Container unter demselben Pfad). Die Registrierung eines Projekts gibt nie Zugriff auf
+(im Container unter demselben Pfad). Der Manager erzwingt das: Im Server-Modus nimmt er nur
+Pfade innerhalb von `NORDBRISE_PROJECTS_ROOT` an (in `compose.yaml` gesetzt). Systemordner wie
+`/etc`, `/run`, `/proc` sind nie erlaubt. Die Registrierung eines Projekts gibt nie Zugriff auf
 andere Ordner.
 
 ## 9. Cloud-Agenten einschalten (optional)

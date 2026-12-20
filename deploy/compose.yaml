@@ -45,6 +45,8 @@ services:
       NORDBRISE_TRUST_PROXY: "1"
       NORDBRISE_MASTER_KEY_FILE: /run/secrets/master_key
       NORDBRISE_SANDBOX: runner
+      # Projects may only live here (the manager refuses any other path in server mode).
+      NORDBRISE_PROJECTS_ROOT: /srv/nordbrise/projects
     secrets:
       - master_key
     volumes:
