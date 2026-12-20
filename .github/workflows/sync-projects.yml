@@ -2,12 +2,16 @@
 # Runs only on main after a push (never for pull requests), so the token never meets PR code.
 # The token belongs to nordbrise-agent: fine-grained, only the project repos, Contents and Pull
 # requests read/write, no Workflows permission. sync.mjs only changes files under .claude/.
+#
+# TEMPORARILY PAUSED (founder's decision, PR #10): the automatic trigger after self-test on main is
+# off, so merging PR #10 does not open update PRs in the projects. Start a sync by hand with
+# workflow_dispatch. To resume, restore the workflow_run trigger below.
 name: sync-projects
 on:
-  workflow_run:
-    workflows: [self-test]
-    types: [completed]
-    branches: [main]
+  # workflow_run:
+  #   workflows: [self-test]
+  #   types: [completed]
+  #   branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

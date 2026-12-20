@@ -12,8 +12,8 @@ prüfen und mergen selbst. Du steuerst über die Leitlinie und die Milestone-Vor
   statt den PR bis zum nächsten Lauf liegen zu lassen. Kennzahlen dazu:
   `node .claude/harness/bin/metrics.mjs` (siehe `docs/performance.md`).
 - Jeder Lauf schreibt einen kurzen Bericht ins Issue „Autopilot“, ohne Push.
-- Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in
-  2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
+- Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in 2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
+- Modelle pro Agent: `.claude/harness.config.json` (Standard: Claude-Abo wie bisher), siehe `docs/ai-layer.md`.
 - Ein Guard blockiert Gefährliches: Force-Push, Tags, Releases, Repo-Einstellungen, Websuche und
   Änderungen an Regel-Dateien. Die Agents lesen Issues und Kommentare nur von dir (`Waschndolos`)
   und vom Bot (`nordbrise-agent`). Text von anderen sehen sie nicht.
@@ -97,8 +97,8 @@ Stößt eine Idee an eine Grenze, lehnt das Team sie ab und begründet das im n�
    im Harness-Repo das Secret `HARNESS_SYNC_TOKEN` an: ein Fine-grained-Token von
    `nordbrise-agent`, nur für die Projekt-Repos, mit Contents und Pull requests auf Read and write,
    ohne „Workflows“. Ein neues Projekt trägst du in die `matrix` des Workflows ein. Von Hand
-   startest du den Sync unter Actions → sync-projects → Run workflow. Der Orchestrator ruft
-   `sync.mjs` weiterhin in jedem Lauf auf; ein schon offener Update-PR ergibt dort `pending`.
+   startest du den Sync unter Actions → sync-projects → Run workflow. **Derzeit pausiert** (PR #10):
+   nur von Hand, fortsetzen per `workflow_run`-Block. Der Orchestrator ruft `sync.mjs` weiter auf.
 8. **Routine** in dieser Umgebung: Prompt `/orchestrate`, alle 4 Stunden, Benachrichtigungen der
    Routine aus. Die Pushes zu den vier Milestone-Momenten schickt der Lauf selbst.
 
