@@ -62,7 +62,8 @@ Provider    lib/providers/: claude-cli · codex-cli (optional) · anthropic · o
 
 Querschnitt: `repository.mjs` (Ablage, Schwärzung), `registry.mjs` (Projekte, Rechte),
 `approvals.mjs`, `memory.mjs`, `settings.mjs` (Grenzen, Schnittmengen-Policy), `accounts.mjs`
-(Anmeldestatus), `auth.mjs` + `server.mjs` + `ui.mjs` (Control Center).
+(Anmeldestatus), `identity.mjs` + `webauthn.mjs` + `sessions.mjs` + `server.mjs` + `ui.mjs`
+(Control Center mit Hardware-Schlüssel-Anmeldung, seit Phase 2.1; siehe `docs/WEBAUTHN_SECURITY.md`).
 
 ### Aufgabenhierarchie und Zustände
 
@@ -196,17 +197,18 @@ neue Freigabe braucht. Destruktive Befehle zeigt die Freigabe **vollständig** a
 | Zugriff auf ein anderes Projekt | Sandbox je Projekt (realpath, keine Symlinks hinaus, Geheimnis-Dateien unlesbar); Projektordner dürfen sich nicht überlappen und nie `~`, `/`, `~/.ssh`, `~/.config` oder den Zentralordner enthalten. |
 | Zugangsdaten abgreifen | Temp-`HOME`, Umgebung nur aus einer Allowlist, Schwärzung in Ablage, Audit und Antworten. |
 | Befehl schreibt am Rechtemodell vorbei | Umleitungen und Datei-Befehle zählen als `modify`; Änderungen durch Befehle werden per Datei-Vergleich erkannt und brauchen grüne Checks. |
-| Fremde Webseite ruft die API | nur 127.0.0.1; Host-, Origin- und `Sec-Fetch-Site`-Prüfung; Bearer-Header statt Cookie (kein CSRF); strenge CSP; `X-Frame-Options: DENY`. |
-| Passwort raten | scrypt-Hash (N=2^15) mit Salz, Datei 0600; immer nur eine Prüfung zugleich (parallele Versuche werden abgewiesen); nach 3 Fehlversuchen Sperre ab 30 s, verdoppelt bis 15 min. |
-| Gestohlene Sitzung | Token nur im `sessionStorage` des Tabs, im Speicher nur als SHA-256; Ablauf nach Leerlauf (30 min) und absolut (12 h); Abmelden; Neustart beendet alle Sitzungen. |
+| Fremde Webseite ruft die API | lokal nur 127.0.0.1; Host-, Origin- und `Sec-Fetch-Site`-Prüfung; Cookie `HttpOnly`/`SameSite=Strict` plus CSRF-Header bei jedem POST; strenge CSP; `X-Frame-Options: DENY`. |
+| Anmeldung erschleichen | Seit Phase 2.1 kein Passwort mehr: WebAuthn mit Hardware-Schlüssel, PIN und Berührung, an Origin und RP-ID gebunden (phishing-resistent); Fehlversuche je Adresse gedrosselt (`docs/WEBAUTHN_SECURITY.md`). |
+| Gestohlene Sitzung | Token nur im `HttpOnly`-Cookie, im Speicher nur als SHA-256; Rotation bei Anmeldung und Bestätigung; Ablauf nach Leerlauf (30 min) und absolut (12 h); Abmelden und Widerruf; kritische Aktionen brauchen zusätzlich eine frische Bestätigung mit dem Schlüssel. |
 | Missbrauch / Überlast | Rate-Limits je Sitzung (300/min, Chat 20/min, Provider-Prüfung 10/min), 64 KiB Body-Limit, globale und Projekt-Limits für Agents. |
 | Stille Kosten | `billable` standardmäßig verboten; Codex nur mit Abo-Login; kein automatischer Wechsel. |
 | Daten verlassen das Gerät | keine Telemetrie, Benachrichtigungen nur lokal, Netzwerk für Spezialisten gesperrt. |
 
 ### Control Center
 
-`node bin/manager.mjs serve` lauscht nur auf 127.0.0.1 (Standard-Port 4780). Ohne Passphrase
-startet der Server nicht. Die Oberfläche rendert alles mit `textContent`, lädt nichts von außen
+`node bin/manager.mjs serve` lauscht lokal nur auf 127.0.0.1 (Standard-Port 4780). Angemeldet
+wird mit einem Hardware-Schlüssel (`admin init` erzeugt den Einrichtungslink); den Betrieb auf
+einem Server beschreibt `docs/CLOUD_DEPLOYMENT.md`. Die Oberfläche rendert alles mit `textContent`, lädt nichts von außen
 und hat kein Inline-Skript.
 
 Die Oberfläche ist ein dunkles Sci-Fi-HUD (eigenes Design): animierter Kern, der beim Arbeiten
@@ -221,10 +223,11 @@ die Animationen ab.
 
 Ein Runner beschreibt sich mit ID, Art, Fähigkeiten, Projekten, Providern, Zustand, Kapazität,
 Anmeldung und letztem Puls und entscheidet mit `canRun`, ob er eine Aufgabe annehmen darf. Phase 2
-hat den **lokalen Runner** (Prozess des angemeldeten Nutzers, kein Netzwerk-Listener). Der
-**entfernte Runner** ist nur als Schnittstelle vorbereitet und lehnt jede Arbeit ab. Für Phase 3
-vorgesehen: gegenseitig authentifizierte, ausgehende Verbindung des Runners, signierte
-Aufträge, Projekt-Allowlist je Runner, keine Zugangsdaten über die Leitung.
+hat den **lokalen Runner** (Prozess des angemeldeten Nutzers, kein Netzwerk-Listener). Seit
+Phase 2.1 gibt es registrierte Runner, die sich ausgehend mit Ed25519-Schlüssel und
+kurzlebigem Token anmelden: den **Sandbox-Runner** (bubblewrap auf dem Server) und den
+**lokalen Runner** für Claude CLI / Codex CLI auf dem eigenen Rechner. Protokoll und Grenzen:
+`docs/ARCHITECTURE.md`, Abschnitt 7.
 
 ## 7. Installation und Migration
 
@@ -233,7 +236,7 @@ angemeldete Claude CLI (`claude`). Keine npm-Pakete.
 
 ```bash
 git clone https://github.com/nordbriselabs/harness && cd harness
-node bin/manager.mjs passwd           # Passphrase (mind. 12 Zeichen), verdeckt, zweimal
+node bin/manager.mjs admin init --name "Dein Name"   # Einrichtungslink: Haupt- und Backup-Schlüssel registrieren
 node bin/manager.mjs project add --name "Heimro" --path /home/du/code/heimro
 node bin/manager.mjs serve            # http://127.0.0.1:4780/
 ```
@@ -314,7 +317,7 @@ dir: …“). Ist unklar, welches Projekt gemeint ist, fragt die Zentrale nach.
 
 ```bash
 node bin/manager.mjs demo            # offline, in einem Temp-Ordner, druckt den Bericht
-node bin/manager.mjs demo --serve    # Control Center auf den Demo-Projekten; Passphrase wird angezeigt
+node bin/manager.mjs demo --serve    # Control Center auf den Demo-Projekten; Einrichtungslink für einen Schlüssel wird angezeigt
 node bin/manager.mjs demo --live     # wie oben, aber mit deinen echten Providern (Claude-Abo)
 ```
 
@@ -367,9 +370,11 @@ und echter Ablage; nur das Modell ist geskriptet):
 | `lib/manager/data.test.mjs` | Ablage, Aufgaben und Übergänge, Zyklen, Freigaben, Gedächtnis, Registry |
 | `lib/manager/execution-parts.test.mjs` | Rechte und Klassifikation, Spezialisten, Prüfung, Runner, Codex-Adapter (gefälschter Prozess) |
 | `lib/manager/integration.test.mjs` | Demo mit zwei Projekten bis zum einen Bericht, Prompt-Injection, Freigaben, Limits und Wiederanlauf, Provider-Ausfälle, Chat, unerlaubte Werkzeuge |
-| `lib/manager/server.test.mjs` | Passphrase, Sitzungen, Sperre, Host/Origin/CSRF, Größen, der ganze Ablauf über HTTP mit Freigabe, keine Geheimnisse in Antworten, zentrale Freigabe-Policy |
-| `bin/manager.test.mjs` | CLI: autonome Läufe abgelehnt, passwd/serve, Projekte, Chat, Freigaben, Gedächtnis, Stopp |
+| `lib/manager/server.test.mjs` | Host/Origin/CSRF, Größen, der ganze Ablauf über HTTP mit Freigabe, keine Geheimnisse in Antworten, zentrale Freigabe-Policy |
+| `bin/manager.test.mjs` | CLI: autonome Läufe abgelehnt, admin/serve, Projekte, Chat, Freigaben, Gedächtnis, Stopp |
 | `bin/install.test.mjs` | Zentrale wird nicht in Projekte kopiert |
+
+Phase 2.1 (WebAuthn, Cloud-Agenten, Runner, Wartung): Übersicht in `docs/ARCHITECTURE.md`, Abschnitt 9.
 
 Zusätzlich im Browser (Chromium, headless) geprüft: Anmeldung, Startsequenz, Chat bis zur
 Freigabe, Freigabe im Reiter „Freigaben“, Bericht, alle Reiter, Projektansicht, Handy-Breite;

@@ -14,8 +14,8 @@ prüfen und mergen selbst. Du steuerst über die Leitlinie und die Milestone-Vor
 - Jeder Lauf schreibt einen kurzen Bericht ins Issue „Autopilot“, ohne Push.
 - Pushes aufs Handy gibt es nur bei vier Momenten: neuer Milestone-Vorschlag, „Startet in 2 Tagen“, „Gestartet“ und „Milestone abgeschlossen“.
 - Modelle pro Agent: `.claude/harness.config.json` (Standard: Claude-Abo wie bisher), siehe `docs/ai-layer.md`.
-- **Zentrale** (Phase 2, nur für dich, nur lokal): mehrere Projekte über ein Gespräch steuern mit
-  `node bin/manager.mjs serve`. Läuft nie im Autopilot, siehe `docs/central-manager.md`.
+- **Zentrale** (nur für dich, Anmeldung per YubiKey, lokal oder auf einem VPS): `node bin/manager.mjs
+  serve`. Läuft nie im Autopilot, siehe `docs/central-manager.md` und `docs/ARCHITECTURE.md`.
 - Ein Guard blockiert Gefährliches: Force-Push, Tags, Releases, Repo-Einstellungen, Websuche und
   Änderungen an Regel-Dateien. Die Agents lesen Issues und Kommentare nur von dir (`Waschndolos`)
   und vom Bot (`nordbrise-agent`). Text von anderen sehen sie nicht.
