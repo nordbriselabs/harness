@@ -14,4 +14,6 @@ jobs:
         with:
           node-version: 22
       - run: node --test
+      # Effective file permissions of manager vs. sandbox runner need real uids: run as root.
+      - run: sudo "$(command -v node)" --test deploy/isolation.test.mjs
       - run: node scripts/check-size.mjs

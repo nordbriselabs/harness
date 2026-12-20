@@ -6,8 +6,9 @@ FROM node:22-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tar git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --system --gid 10001 nordbrise \
- && useradd --system --uid 10001 --gid 10001 --home-dir /data/home --no-create-home nordbrise
+ && groupadd --system --gid 10001 nordbrise-manager \
+ && groupadd --system --gid 10003 nordbrise-projects \
+ && useradd --system --uid 10001 --gid 10001 --groups nordbrise-projects --home-dir /data/home --no-create-home nordbrise-manager
 
 WORKDIR /app
 COPY --chown=root:root . /app

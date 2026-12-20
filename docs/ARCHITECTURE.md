@@ -44,7 +44,7 @@ Schema 1 → 2 sichert den Zustand zuerst als tar-Archiv und entfernt dann die a
             │     Ablage /data (Datensätze, Audit-Log, Gedächtnis)                     │
             │     verschlüsselte Zugänge (AES-256-GCM, Hauptschlüssel als Datei)       │
             │     │ 127.0.0.1:4780                                                     │
-            │  Sandbox-Runner (systemd, Benutzer nordbrise)                            │
+            │  Sandbox-Runner (systemd, Benutzer nordbrise-runner, uid 10002)          │
             │     führt Befehle der Spezialisten in bubblewrap aus:                    │
             │     kein Netz, nur der Projektordner, keine Umgebung, eigene uid         │
             └──────────────────────────────────────────────────────────────────────────┘
@@ -117,7 +117,7 @@ angelegt → wartet auf Freigabe → startet → läuft → Prüfung (PR als Ent
 
 | Grenze | Umsetzung |
 |---|---|
-| Projektcode nie mit Serverrechten | Manager-Container: uid 10001, read-only, `cap_drop: ALL`, `no-new-privileges`. Befehle der Spezialisten laufen im Server-Modus nur im Sandbox-Runner (bubblewrap: `--unshare-all`, `--clearenv`, Projektordner als `/work`, uid 1000, kein Netz). Ohne Sandbox werden Befehle im Server-Modus verweigert (fail closed). |
+| Projektcode nie mit Serverrechten | Manager-Container: uid 10001, read-only, `cap_drop: ALL`, `no-new-privileges`. Befehle der Spezialisten laufen im Server-Modus nur im Sandbox-Runner (bubblewrap: `--unshare-all`, `--clearenv`, Projektordner als `/work`, uid 1000, kein Netz). Ohne Sandbox werden Befehle im Server-Modus verweigert (fail closed). Der Runner hat eine eigene uid/gid (10002), getrennt vom Manager (10001): Hauptschlüssel, Daten der Zentrale und nicht freigegebene Projekte sind für ihn per Dateirecht gesperrt (`deploy/isolation.mjs`). |
 | Projekte voneinander getrennt | Ein Befehl sieht nur seinen eigenen Projektordner. Die Registry verhindert überlappende Ordner. Runner haben eine Projektliste. |
 | Geheimnisse nicht in Prompts oder Logs | Zugänge liegen AES-256-GCM-verschlüsselt in der Ablage. Ihre Werte werden in Audit, Logs und Antworten geschwärzt. Spezialisten und Cloud-Agenten bekommen nie Provider-Schlüssel. Prompts enthalten keine Zugänge. |
 | Prompt-Injection | Aufgabentexte von Agenten sind Daten. Die Zentrale setzt ihre Regeln vor jeden Cloud-Prompt. Agenten haben nur Dateiwerkzeuge (Claude: Read/Edit/Write/Glob/Grep, keine Shell). Ergebnisse kommen nur als Branch an und werden vor dem Merge geprüft. |
@@ -166,6 +166,7 @@ Jede dieser Aktionen steht im Audit-Log mit Person, Zeit und Ergebnis.
 | WebAuthn (Registrierung, Anmeldung, Replay, falscher Origin, widerrufener Schlüssel, zwei Schlüssel, Recovery) | `lib/manager/webauthn.test.mjs`, `auth-http.test.mjs` | echte Bibliothek, Software-Authenticator mit echten Signaturen. Zusätzlich im Browser mit dem virtuellen Authenticator von Chromium (CDP). Ein physischer YubiKey wurde in dieser Umgebung nicht getestet. |
 | Sitzungen, CSRF, Rollen, Ablauf | `auth-http.test.mjs`, `server.test.mjs` | echter HTTP-Server |
 | Cloud-Schnittstelle und Adapter | `lib/cloud/cloud.test.mjs` | **Mock-Server** für Anthropic und GitHub (lokaler HTTP-Server mit den dokumentierten Antworten). Es gibt keine Live-Aufrufe: Sie würden Geld kosten bzw. echte Zugänge brauchen. Alle Anbieter stehen auf `testedLive: false`. |
+| Trennung Manager/Runner (effektive Dateirechte) | `deploy/isolation.test.mjs` | als root: echte Verzeichnisstruktur, Zugriffe wirklich als Runner-uid 10002 (setpriv): Hauptschlüssel, Daten, Zugänge, Audit, nicht freigegebene Projekte verweigert; freigegebene les- und schreibbar; bubblewrap als Runner-uid. In CI mit `sudo`. |
 | Runner-Protokoll, Sandbox, lokaler Runner | `lib/runner/runner.test.mjs` | echtes Protokoll über HTTP, echtes bubblewrap (falls installiert), echtes Git mit Bare-Repo; die CLI ist eine Attrappe |
 | Wartung (Schema, Backup, Restore) | `lib/manager/maintenance.test.mjs` | echtes tar |
 | Container | manuell | Image gebaut und gestartet: uid 10001, read-only, healthy, `/healthz`, Host-Prüfung 421, HSTS/CSP |

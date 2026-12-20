@@ -1,0 +1,278 @@
+#!/usr/bin/env node
+// @ts-check
+/**
+ * File-system isolation between the manager and the sandbox runner on the VPS host (run as root).
+ *
+ * Identities (never shared):
+ *   nordbrise-manager   uid/gid 10001   the manager container (compose `user: 10001:10001`)
+ *   nordbrise-runner    uid/gid 10002   the sandbox runner (systemd unit)
+ *   nordbrise-projects  gid 10003       supplementary group of both; opens RELEASED projects only
+ *
+ * Layout (owner:group mode):
+ *   /etc/nordbrise                 root:10001  0750   runner cannot even enter it
+ *   /etc/nordbrise/master.key      root:10001  0440
+ *   /etc/nordbrise/runner-projects root:root   0600   the projects released to the runner
+ *   /srv/nordbrise/data            10001:10001 0700   records, audit log, encrypted credentials
+ *   /srv/nordbrise/projects        10001:10003 0710   runner may pass through, not list it
+ *   /srv/nordbrise/projects/<p>    10001:10003 2770   released: runner reads and writes
+ *                                  10001:10003 0700   not released: manager only
+ *   /var/lib/nordbrise-runner      10002:10002 0700   runner state (its key, its token)
+ *
+ * The permissions alone keep the runner out; the systemd hardening (InaccessiblePaths, ...) is a
+ * second layer, not the only one. `verify` checks EFFECTIVE access: it starts a probe process
+ * with the runner's real uid, gid and groups (taken from the running service with --runner-pid)
+ * and really opens, lists and writes. Nothing is inferred from configuration files.
+ *
+ *   node deploy/isolation.mjs setup
+ *   node deploy/isolation.mjs release <project>     (stop the runner first; see docs/OPERATIONS.md)
+ *   node deploy/isolation.mjs revoke <project>
+ *   node deploy/isolation.mjs status
+ *   node deploy/isolation.mjs verify [--runner-pid N] [--manager-pid N]
+ *   (--root DIR puts the whole layout under DIR; used by the tests)
+ */
+import { spawnSync } from 'node:child_process';
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const IDS = Object.freeze({ manager: 10001, runner: 10002, projects: 10003 });
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const MAX_FILES = 20_000;
+
+/** @param {string} [root] */
+export function layout(root = '/') {
+  const p = (/** @type {string} */ x) => path.join(root, x);
+  return {
+    etc: p('etc/nordbrise'), masterKey: p('etc/nordbrise/master.key'), released: p('etc/nordbrise/runner-projects'),
+    srv: p('srv/nordbrise'), data: p('srv/nordbrise/data'), projects: p('srv/nordbrise/projects'), runnerState: p('var/lib/nordbrise-runner'),
+  };
+}
+
+/** @typedef {{ uid: number, gid: number, groups: number[] }} Identity */
+/** @param {typeof IDS} ids @returns {{ manager: Identity, runner: Identity }} */
+export const identities = (ids = IDS) => ({
+  manager: { uid: ids.manager, gid: ids.manager, groups: [ids.projects] },
+  runner: { uid: ids.runner, gid: ids.runner, groups: [ids.projects] },
+});
+
+/** Real uid/gid/groups of a running process (the service as it actually runs). @param {number} pid */
+export function identityFromPid(pid) {
+  const s = readFileSync(`/proc/${pid}/status`, 'utf8');
+  const field = (/** @type {string} */ k) => (new RegExp(`^${k}:\\s*(.*)$`, 'm').exec(s)?.[1] ?? '').trim().split(/\s+/).filter(Boolean).map(Number);
+  const uids = field('Uid'); const gids = field('Gid');
+  return { uid: uids[0], gid: gids[0], groups: field('Groups'), allUids: uids, allGids: gids };
+}
+
+/** @param {string} p @param {number} uid @param {number} gid @param {number} mode */
+function ensureDir(p, uid, gid, mode) {
+  mkdirSync(p, { recursive: true });
+  if (lstatSync(p).isSymbolicLink()) throw new Error(`${p} is a symlink; refused`);
+  chownSync(p, uid, gid);
+  chmodSync(p, mode);
+}
+
+/** @param {ReturnType<typeof layout>} l @returns {string[]} */
+export function releasedList(l) {
+  if (!existsSync(l.released)) return [];
+  return readFileSync(l.released, 'utf8').split('\n').map((s) => s.trim()).filter((s) => NAME.test(s));
+}
+
+/** @param {ReturnType<typeof layout>} l @param {string[]} names */
+function writeReleased(l, names) {
+  const tmp = `${l.released}.tmp`;
+  writeFileSync(tmp, [...new Set(names)].sort().map((n) => `${n}\n`).join(''), { mode: 0o600 });
+  chownSync(tmp, 0, 0);
+  renameSync(tmp, l.released);
+}
+
+/** @param {ReturnType<typeof layout>} l @param {string} name */
+function projectDir(l, name) {
+  if (!NAME.test(name) || name === '.' || name === '..') throw new Error(`invalid project name: ${name}`);
+  const d = path.join(l.projects, name);
+  const st = lstatSync(d);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${d} is not a plain directory`);
+  return d;
+}
+
+/**
+ * Gives the whole tree to manager:projects without following symlinks (every node is opened with
+ * O_NOFOLLOW and changed through its descriptor). Group gets the owner's bits, others nothing.
+ * The top directory is locked (0700) first and gets its final mode only afterwards.
+ * @param {string} dir @param {typeof IDS} ids @param {number} finalMode
+ */
+function shareTree(dir, ids, finalMode) {
+  chmodSync(dir, 0o700);
+  let n = 0;
+  const walk = (/** @type {string} */ p) => {
+    if (++n > 1_000_000) throw new Error('too many files');
+    const st = lstatSync(p);
+    if (st.isSymbolicLink() || !(st.isDirectory() || st.isFile())) return;
+    const fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | (st.isDirectory() ? constants.O_DIRECTORY : 0) | constants.O_NONBLOCK);
+    try {
+      const fst = fstatSync(fd);
+      if (fst.ino !== st.ino || fst.dev !== st.dev) throw new Error(`${p} changed during release`);
+      fchownSync(fd, ids.manager, ids.projects);
+      const own = fst.mode & 0o700;
+      if (p !== dir) fchmodSync(fd, st.isDirectory() ? 0o2770 : own | (own >> 3));
+    } finally { closeSync(fd); }
+    if (st.isDirectory()) for (const e of readdirSync(p)) walk(path.join(p, e));
+  };
+  walk(dir);
+  chmodSync(dir, finalMode);
+}
+
+/** Creates or repairs the layout. Projects keep their released / private state. @param {{ root?: string, ids?: typeof IDS }} [o] */
+export function setup(o = {}) {
+  const ids = o.ids ?? IDS; const l = layout(o.root);
+  mkdirSync(l.srv, { recursive: true });
+  ensureDir(l.etc, 0, ids.manager, 0o750);
+  if (existsSync(l.masterKey)) { chownSync(l.masterKey, 0, ids.manager); chmodSync(l.masterKey, 0o440); }
+  if (!existsSync(l.released)) writeReleased(l, []);
+  ensureDir(l.data, ids.manager, ids.manager, 0o700);
+  ensureDir(l.projects, ids.manager, ids.projects, 0o710);
+  ensureDir(l.runnerState, ids.runner, ids.runner, 0o700);
+  const rel = new Set(releasedList(l));
+  for (const e of readdirSync(l.projects)) {
+    if (!NAME.test(e)) continue;
+    const d = path.join(l.projects, e);
+    const st = lstatSync(d);
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    if (rel.has(e)) release(e, o); else shareTree(d, ids, 0o700);
+  }
+}
+
+/** Opens one project to the runner. @param {string} name @param {{ root?: string, ids?: typeof IDS }} [o] */
+export function release(name, o = {}) {
+  const ids = o.ids ?? IDS; const l = layout(o.root);
+  shareTree(projectDir(l, name), ids, 0o2770);
+  writeReleased(l, [...releasedList(l), name]);
+}
+
+/** Closes one project to the runner. @param {string} name @param {{ root?: string, ids?: typeof IDS }} [o] */
+export function revoke(name, o = {}) {
+  const l = layout(o.root);
+  chmodSync(projectDir(l, name), 0o700);
+  writeReleased(l, releasedList(l).filter((n) => n !== name));
+}
+
+/** Regular files and directories below `dir` (as root sees them), at most MAX_FILES. @param {string} dir */
+function enumerate(dir) {
+  /** @type {{ path: string, dir: boolean }[]} */
+  const out = [];
+  const walk = (/** @type {string} */ p) => {
+    if (out.length >= MAX_FILES) return;
+    let st; try { st = lstatSync(p); } catch { return; }
+    if (st.isDirectory()) { out.push({ path: p, dir: true }); for (const e of readdirSync(p)) walk(path.join(p, e)); }
+    else if (st.isFile()) out.push({ path: p, dir: false });
+  };
+  walk(dir);
+  return out;
+}
+
+/**
+ * Expected access. `read` opens a file and reads a byte, or lists a directory; `write` creates and
+ * removes a file in a directory.
+ * @param {{ root?: string }} o
+ * @returns {{ who: 'runner' | 'manager', op: 'read' | 'write', path: string, expect: 'allowed' | 'denied', what: string }[]}
+ */
+export function expectations(o = {}) {
+  const l = layout(o.root);
+  const rel = new Set(releasedList(l));
+  /** @type {ReturnType<typeof expectations>} */
+  const x = [];
+  const deny = (/** @type {string} */ what, /** @type {string} */ dir) => { for (const e of enumerate(dir)) x.push({ who: 'runner', op: 'read', path: e.path, expect: 'denied', what }); };
+  deny('master key / config', l.etc);
+  deny('manager data (records, audit, credentials)', l.data);
+  x.push({ who: 'runner', op: 'read', path: l.projects, expect: 'denied', what: 'list of projects' });
+  for (const e of existsSync(l.projects) ? readdirSync(l.projects) : []) {
+    const d = path.join(l.projects, e);
+    if (lstatSync(d).isSymbolicLink() || !lstatSync(d).isDirectory()) continue;
+    if (rel.has(e)) {
+      x.push({ who: 'runner', op: 'read', path: d, expect: 'allowed', what: `released project ${e}` });
+      x.push({ who: 'runner', op: 'write', path: d, expect: 'allowed', what: `released project ${e}` });
+    } else {
+      deny(`project ${e} (not released)`, d);
+      x.push({ who: 'runner', op: 'write', path: d, expect: 'denied', what: `project ${e} (not released)` });
+    }
+    x.push({ who: 'manager', op: 'read', path: d, expect: 'allowed', what: `project ${e}` });
+  }
+  x.push({ who: 'runner', op: 'write', path: l.runnerState, expect: 'allowed', what: 'runner state' });
+  x.push({ who: 'manager', op: 'read', path: l.runnerState, expect: 'denied', what: 'runner state (its private key)' });
+  x.push({ who: 'manager', op: 'read', path: l.masterKey, expect: 'allowed', what: 'master key' });
+  x.push({ who: 'manager', op: 'write', path: l.data, expect: 'allowed', what: 'manager data' });
+  return x;
+}
+
+const PROBE = `
+const fs = require('node:fs'); const path = require('node:path');
+const ops = JSON.parse(process.argv[1]); const out = [];
+for (const o of ops) {
+  try {
+    if (o.op === 'write') { const f = path.join(o.path, '.nordbrise-probe-' + process.pid); fs.writeFileSync(f, 'x', { flag: 'wx' }); fs.unlinkSync(f); }
+    else if (fs.statSync(o.path).isDirectory()) fs.readdirSync(o.path);
+    else { const fd = fs.openSync(o.path, 'r'); fs.readSync(fd, Buffer.alloc(1)); fs.closeSync(fd); }
+    out.push('allowed');
+  } catch (e) { out.push(e.code === 'EACCES' || e.code === 'EPERM' ? 'denied' : 'error:' + e.code); }
+}
+process.stdout.write(JSON.stringify(out));`;
+
+/**
+ * Runs the operations as `id` (setpriv: real uid, gid and supplementary groups, no capabilities).
+ * @param {Identity} id @param {{ op: string, path: string }[]} ops @returns {string[]}
+ */
+export function probe(id, ops) {
+  if (!ops.length) return [];
+  const args = [`--reuid=${id.uid}`, `--regid=${id.gid}`, id.groups.length ? `--groups=${id.groups.join(',')}` : '--clear-groups', '--inh-caps=-all', '--no-new-privs', process.execPath, '-e', PROBE, JSON.stringify(ops.map(({ op, path: p }) => ({ op, path: p })))];
+  const r = spawnSync('setpriv', args, { encoding: 'utf8', env: {}, cwd: '/', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`probe as uid ${id.uid} failed: ${r.error?.message ?? r.stderr.trim()}`);
+  return JSON.parse(r.stdout);
+}
+
+/**
+ * Checks the identities and the effective access. Returns every failed expectation.
+ * @param {{ root?: string, ids?: typeof IDS, runner?: Identity, manager?: Identity }} [o]
+ */
+export function verify(o = {}) {
+  const ids = o.ids ?? IDS; const def = identities(ids);
+  const runner = o.runner ?? def.runner; const manager = o.manager ?? def.manager;
+  /** @type {string[]} */
+  const problems = [];
+  if (runner.uid === 0 || runner.gid === 0 || runner.groups.includes(0)) problems.push('runner runs as root or in group root');
+  if (runner.uid === manager.uid) problems.push(`runner and manager share uid ${runner.uid}`);
+  const mgrGroups = new Set([manager.gid, ...manager.groups]);
+  for (const g of [runner.gid, ...runner.groups]) if (g !== ids.projects && mgrGroups.has(g)) problems.push(`runner and manager share group ${g}`);
+  if (runner.gid === ids.projects) problems.push('the projects group must not be the runner\'s primary group');
+  const docker = /^docker:[^:]*:(\d+):/m.exec(existsSync('/etc/group') ? readFileSync('/etc/group', 'utf8') : '');
+  if (docker && [runner.gid, ...runner.groups].includes(Number(docker[1]))) problems.push('runner is in the docker group (that is root on the host)');
+  const x = expectations(o);
+  for (const who of /** @type {const} */ (['runner', 'manager'])) {
+    const mine = x.filter((e) => e.who === who);
+    const got = probe(who === 'runner' ? runner : manager, mine);
+    mine.forEach((e, i) => { if (got[i] !== e.expect) problems.push(`${who}: ${e.op} ${e.path} (${e.what}) is ${got[i]}, expected ${e.expect}`); });
+  }
+  return { checked: x.length, problems };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const opt = (/** @type {string} */ n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : undefined; };
+  if (process.getuid?.() !== 0) throw new Error('run as root');
+  const root = opt('root') ?? '/';
+  const cmd = argv[0];
+  if (cmd === 'setup') { setup({ root }); process.stdout.write('layout ok\n'); return; }
+  if (cmd === 'release' || cmd === 'revoke') { (cmd === 'release' ? release : revoke)(String(argv[1]), { root }); process.stdout.write(`${cmd}d: ${argv[1]}\n`); return; }
+  if (cmd === 'status') { process.stdout.write(`released to the runner: ${releasedList(layout(root)).join(', ') || '(none)'}\n`); return; }
+  if (cmd === 'verify') {
+    const rp = opt('runner-pid'); const mp = opt('manager-pid');
+    const r = verify({ root, ...(rp ? { runner: identityFromPid(Number(rp)) } : {}), ...(mp ? { manager: identityFromPid(Number(mp)) } : {}) });
+    if (!rp) process.stdout.write('note: no --runner-pid; probing with the documented ids, not the running service\n');
+    for (const p of r.problems) process.stdout.write(`FAIL ${p}\n`);
+    process.stdout.write(`${r.checked} checks, ${r.problems.length} failed\n`);
+    process.exit(r.problems.length ? 1 : 0);
+  }
+  throw new Error('usage: isolation.mjs setup | release <p> | revoke <p> | status | verify [--runner-pid N] [--manager-pid N]');
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  main().catch((e) => { process.stderr.write(`isolation: ${e instanceof Error ? e.message : e}\n`); process.exit(2); });
+}

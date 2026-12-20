@@ -130,6 +130,46 @@ Den Sandbox-Runner nach einem Update neu starten:
 systemctl restart nordbrise-sandbox-runner
 ```
 
+### Projekte für den Sandbox-Runner freigeben oder sperren
+
+Der Runner liest und schreibt nur Projekte, die auf Dateiebene freigegeben sind
+(`deploy/isolation.mjs`, als root). Vor `release` den Runner stoppen: Das Werkzeug sperrt den
+Ordner, übergibt den Baum ohne Symlinks zu folgen an `nordbrise-manager:nordbrise-projects` und
+öffnet ihn erst danach. `revoke` sperrt sofort für neue Zugriffe. Ein gerade laufender Befehl
+in diesem Projekt wird damit nicht abgebrochen; dafür den Runner neu starten.
+
+```bash
+N=/opt/node22/bin/node; I=/opt/nordbrise/deploy/isolation.mjs
+systemctl stop nordbrise-sandbox-runner && $N $I release <projekt> && systemctl start nordbrise-sandbox-runner
+$N $I revoke <projekt> && systemctl restart nordbrise-sandbox-runner
+$N $I status
+```
+
+Danach und nach jedem Update die tatsächlichen Rechte prüfen (`verify`, siehe
+`CLOUD_DEPLOYMENT.md` Abschnitt 8). Jede Zeile `FAIL` ist ein Sicherheitsproblem.
+
+### Umstellung von der gemeinsamen uid 10001 (Installationen vor dieser Version)
+
+Früher liefen Manager und Runner beide als uid 10001; der Runner konnte damit den
+Hauptschlüssel und die Daten der Zentrale lesen. Umstellen (als root):
+
+```bash
+systemctl stop nordbrise-sandbox-runner
+groupadd --system --gid 10002 nordbrise-runner
+useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /var/lib/nordbrise-runner --shell /usr/sbin/nologin nordbrise-runner
+groupadd --system --gid 10003 nordbrise-projects
+chown -R 10002:10002 /var/lib/nordbrise-runner
+cp /opt/nordbrise/deploy/systemd/nordbrise-sandbox-runner.service /etc/systemd/system/ && systemctl daemon-reload
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs setup
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs release <projekt>   # je Projekt des Runners
+nb up -d --build && systemctl start nordbrise-sandbox-runner
+```
+
+Den alten Benutzer `nordbrise` (uid 10001 auf dem Host) danach nicht mehr für den Runner
+verwenden. Weil der Runner bis dahin den Hauptschlüssel und die verschlüsselten Zugänge lesen
+konnte: Lief dort je Code aus nicht vertrauenswürdiger Quelle, die gespeicherten Zugänge
+(Provider-Schlüssel, GitHub-Token) beim Anbieter widerrufen und neu eintragen.
+
 Betriebssystem: `unattended-upgrades` installiert Sicherheitsupdates. Für Kernel-Updates
 gelegentlich neu starten. Docker-Images: `nb pull && nb up -d` (Caddy).
 

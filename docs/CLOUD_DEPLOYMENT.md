@@ -11,13 +11,30 @@ Kosten: siehe `docs/OPERATIONS.md`, Abschnitt „Laufende Kosten“ (ungefähr 1
 | Teil | Wie | Rechte |
 |---|---|---|
 | Caddy | Container `caddy:2`, Ports 80/443 | nur `NET_BIND_SERVICE` |
-| Zentrale (Manager) | Container aus `deploy/Dockerfile` | uid 10001, Root-Dateisystem nur lesbar, keine Capabilities, `no-new-privileges`, 1 GB RAM, 256 Prozesse |
-| Sandbox-Runner | systemd-Dienst auf dem Host (`deploy/systemd/nordbrise-sandbox-runner.service`) | Benutzer `nordbrise` (uid 10001), führt Befehle in bubblewrap aus |
+| Zentrale (Manager) | Container aus `deploy/Dockerfile` | uid/gid 10001 (`nordbrise-manager`), zusätzlich Gruppe 10003, Root-Dateisystem nur lesbar, keine Capabilities, `no-new-privileges`, 1 GB RAM, 256 Prozesse |
+| Sandbox-Runner | systemd-Dienst auf dem Host (`deploy/systemd/nordbrise-sandbox-runner.service`) | eigener Benutzer `nordbrise-runner` (uid/gid 10002), zusätzlich Gruppe 10003; führt Befehle in bubblewrap aus |
 | Backups | systemd-Timer + restic auf eine Hetzner Storage Box | root |
 
 Der Sandbox-Runner ist bewusst **kein** Container. bubblewrap braucht User-Namespaces, und die
 gibt es in einem Container nur mit gelockerten Docker-Rechten. Der Runner läuft deshalb als
 unprivilegierter Benutzer auf dem Host und erreicht die Zentrale nur über `127.0.0.1:4780`.
+
+**Getrennte Identitäten.** Manager und Runner teilen sich keine uid und keine gid. Der Runner
+kann den Hauptschlüssel, die Daten der Zentrale (Datensätze, Audit-Log, verschlüsselte Zugänge)
+und nicht freigegebene Projekte nicht lesen. Er kommt nur an freigegebene Projekte (über die
+Gruppe `nordbrise-projects`, 10003) und an seinen eigenen Statusordner. Das erzwingen die
+Dateirechte selbst; die systemd-Härtung (`InaccessiblePaths`) ist eine zweite Schicht.
+`deploy/isolation.mjs` legt die Rechte an und prüft sie (Abschnitt 8).
+
+| Pfad | Besitzer | Rechte |
+|---|---|---|
+| `/etc/nordbrise` | root:10001 | 0750 |
+| `/etc/nordbrise/master.key` | root:10001 | 0440 |
+| `/srv/nordbrise/data` | 10001:10001 | 0700 |
+| `/srv/nordbrise/projects` | 10001:10003 | 0710 (Runner darf durch, aber nicht auflisten) |
+| `/srv/nordbrise/projects/<p>` freigegeben | 10001:10003 | 2770 |
+| `/srv/nordbrise/projects/<p>` nicht freigegeben | 10001:10003 | 0700 |
+| `/var/lib/nordbrise-runner` | 10002:10002 | 0700 |
 
 ## 2. Server anlegen
 
@@ -42,10 +59,16 @@ Docker Engine mit dem Compose-Plugin nach der offiziellen Anleitung installieren
 `docker-ce` und `docker-compose-plugin`. Kontrolle: `docker compose version`.
 
 ```bash
-groupadd --system --gid 10001 nordbrise
-useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/nordbrise-runner --create-home --shell /usr/sbin/nologin nordbrise
-install -d -o 10001 -g 10001 -m 0700 /srv/nordbrise/data /srv/nordbrise/projects /var/lib/nordbrise-runner
+groupadd --system --gid 10001 nordbrise-manager
+useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin nordbrise-manager
+groupadd --system --gid 10002 nordbrise-runner
+useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /var/lib/nordbrise-runner --shell /usr/sbin/nologin nordbrise-runner
+groupadd --system --gid 10003 nordbrise-projects
 ```
+
+Den Runner **nicht** in die Gruppen `nordbrise-manager` oder `docker` aufnehmen. Die Gruppe
+`nordbrise-projects` bekommt er über die systemd-Unit (`SupplementaryGroups`). Die Ordner legt
+`deploy/isolation.mjs setup` an, sobald der Code da ist (Abschnitt 5).
 
 SSH härten: in `/etc/ssh/sshd_config` die Werte `PasswordAuthentication no` und
 `PermitRootLogin prohibit-password` setzen, dann `systemctl reload ssh`.
@@ -96,8 +119,8 @@ bwrap Namespaces anlegen. Unter Debian ist das ohnehin erlaubt.
 ```bash
 git clone https://github.com/nordbriselabs/harness /opt/nordbrise
 install -d -m 0750 -o root -g 10001 /etc/nordbrise
-openssl rand -hex 32 > /etc/nordbrise/master.key
-chown root:10001 /etc/nordbrise/master.key && chmod 0640 /etc/nordbrise/master.key
+(umask 0277 && openssl rand -hex 32 > /etc/nordbrise/master.key)
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs setup
 ```
 
 Der **Hauptschlüssel** verschlüsselt alle gespeicherten Zugänge (Provider-Schlüssel,
@@ -149,6 +172,13 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env exec manager node b
 
 ## 8. Sandbox-Runner verbinden
 
+0. Die Projekte, an denen der Runner arbeiten darf, auf Dateiebene freigeben (als root, Runner
+   gestoppt). Alle anderen Projekte bleiben für ihn unlesbar:
+
+```bash
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs release <projekt>
+```
+
 1. Im Control Center: Reiter **Runner** → „Runner anlegen“ → Art **Sandbox (auf dem Server)**,
    die Projekte auswählen, mit dem Schlüssel bestätigen. Die Oberfläche zeigt einen
    Registrierungsbefehl mit Einmal-Token (30 Minuten gültig).
@@ -157,10 +187,10 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env exec manager node b
 
 ```bash
 cd /opt/nordbrise
-sudo -u nordbrise NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs register --url http://127.0.0.1:4780 --runner rn_… --token …
-sudo -u nordbrise NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs projects-root /srv/nordbrise/projects
-sudo -u nordbrise NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs toolchain /opt/node22
-sudo -u nordbrise NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs self-test
+sudo -u nordbrise-runner NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs register --url http://127.0.0.1:4780 --runner rn_… --token …
+sudo -u nordbrise-runner NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs projects-root /srv/nordbrise/projects
+sudo -u nordbrise-runner NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs toolchain /opt/node22
+sudo -u nordbrise-runner NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin/node bin/runner.mjs self-test
 ```
 
 3. Den Dienst einrichten:
@@ -168,6 +198,17 @@ sudo -u nordbrise NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner /opt/node22/bin
 ```bash
 cp /opt/nordbrise/deploy/systemd/nordbrise-sandbox-runner.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now nordbrise-sandbox-runner
+```
+
+4. Die tatsächlichen Rechte prüfen. Der Befehl liest uid, gid und Gruppen der **laufenden**
+   Prozesse aus `/proc` und versucht dann wirklich, als Runner bzw. Manager zu lesen, aufzulisten
+   und zu schreiben: Hauptschlüssel, jede Datei der Zentrale, jedes Projekt, den Statusordner.
+   Jede Abweichung ist ein `FAIL`; der Exit-Code ist dann 1.
+
+```bash
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs verify \
+  --runner-pid "$(systemctl show -p MainPID --value nordbrise-sandbox-runner)" \
+  --manager-pid "$(docker inspect -f '{{.State.Pid}}' nordbrise-manager-1)"
 ```
 
 Der Manager-Container hat `NORDBRISE_SANDBOX=runner` gesetzt. Befehle von Spezialisten laufen
