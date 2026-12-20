@@ -94,7 +94,12 @@ blendet nur aus, was ohnehin abgelehnt würde.
 | Cloud-Aufgaben anfragen | ✓ | ✓ | – | – |
 | Kritische Freigaben, Benutzer, Zugänge, Runner, Kosten, Sicherheit | ✓ (mit Schlüssel) | – | – | – |
 
-Personen, die nicht Owner sind, können auf einzelne Projekte beschränkt werden. Neue Personen
+Personen, die nicht Owner sind, können auf einzelne Projekte beschränkt werden. Dann sehen und
+steuern sie nur diese Projekte: Übersicht, Aufgaben, Freigaben, Gedächtnis, Protokoll (nur mit
+Projektfilter), Benachrichtigungen und Cloud-Aufgaben werden auf dem Server gefiltert. Alles, was
+mehrere Projekte umfasst, bleibt Personen ohne Beschränkung vorbehalten: Chat, „Alles stoppen“,
+neue Projekte, globales Gedächtnis, Gespräche, ungefiltertes Protokoll und Freigaben zwischen
+Projekten. Neue Personen
 werden vom Owner eingeladen (Einladungslink, einmalig). Sie registrieren dabei ihre eigenen
 Schlüssel.
 
