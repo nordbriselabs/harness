@@ -1,0 +1,10 @@
+# Build context is the repository root; only what the manager needs at run time.
+.git
+**/node_modules
+**/*.test.mjs
+lib/testing
+docs
+deploy/.env
+**/.env
+**/*.pem
+**/*.key

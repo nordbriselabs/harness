@@ -1,0 +1,11 @@
+# Nightly backup: manager archive (without the master key), then restic to the Storage Box.
+# Needs /etc/nordbrise/restic.env (RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE), see docs/OPERATIONS.md.
+[Unit]
+Description=NORDbrise backup
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/nordbrise/restic.env
+ExecStart=/usr/bin/docker compose -f /opt/nordbrise/deploy/compose.yaml --env-file /opt/nordbrise/deploy/.env exec -T manager node bin/manager.mjs backup --out /data/backups/central-latest.tar.gz
+ExecStart=/usr/bin/restic backup /srv/nordbrise/data/backups/central-latest.tar.gz /srv/nordbrise/projects --tag nordbrise
+ExecStart=/usr/bin/restic forget --tag nordbrise --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --prune

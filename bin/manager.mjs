@@ -26,6 +26,9 @@
 //   node bin/manager.mjs memory [<query>] | remember --scope global|project [--project <id>] --text <t>
 //   node bin/manager.mjs memory correct <id> --text <t> | memory forget <id>
 //   node bin/manager.mjs runners | providers | providers check <name> | run | stop-all | logs [--type <prefix>]
+//   node bin/manager.mjs backup --out <file.tar.gz>     records, audit log, settings (not the master key)
+//   node bin/manager.mjs restore <file.tar.gz> --confirm  server stopped; keeps the old state next to it
+//   node bin/manager.mjs self-check                     server-mode checks (origin, sandbox, master key, schema)
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { accessText, chat, decideUnderPolicy, overview, openManager, checkAccount } from '../lib/manager/central.mjs';
@@ -37,7 +40,7 @@ import { editProject, listProjects, registerProject, removeProject, setProjectSt
 import { children } from '../lib/manager/tasks.mjs';
 import { openStore } from '../lib/store.mjs';
 
-const USAGE = 'usage: manager.mjs admin|serve|demo|project|access|chat|tasks|task|approvals|approve|reject|changes|decide|memory|remember|runners|providers|run|stop-all|logs (see the header of bin/manager.mjs)';
+const USAGE = 'usage: manager.mjs admin|serve|demo|project|access|chat|tasks|task|approvals|approve|reject|changes|decide|memory|remember|runners|providers|run|stop-all|logs|backup|restore|self-check (see the header of bin/manager.mjs)';
 const json = (/** @type {unknown} */ v) => `${JSON.stringify(v, null, 2)}\n`;
 
 /** @param {string[]} rest @param {string[]} multi @param {string[]} bool */
@@ -116,6 +119,25 @@ export async function main(argv, deps = {}) {
       const srv = createManagerServer(mgr, { tickMs: 1000 });
       deps.listen?.(srv);
       return await listen(srv, f.port === undefined ? 4780 : Number(f.port), (u) => log(`Demo Control Center: ${u}#setup=${token}\nOpen the link once and register a security key (or a virtual authenticator of the browser's developer tools) for the demo person "demo".\nAsk in "Zentrale": ${DEMO_MESSAGE}\nDemo state: ${root}\nStop with Ctrl+C.`));
+    }
+
+    if (cmd === 'backup' || cmd === 'restore') {
+      const { backup, restore } = await import('../lib/manager/maintenance.mjs');
+      const { centralDir } = await import('../lib/manager/repository.mjs');
+      const { f, pos } = flags(rest, [], ['confirm']);
+      const dir = centralDir(env);
+      if (cmd === 'backup') {
+        if (!f.out) throw new Error('backup --out <file.tar.gz> (outside the central directory)');
+        const r = backup(dir, String(f.out));
+        return { code: 0, stdout: json(r), stderr: 'Backup written. It does not contain the master key; keep that one separately and offline (docs/OPERATIONS.md).\n' };
+      }
+      if (!pos[0] || !f.confirm) throw new Error('restore <file.tar.gz> --confirm (stop the server first; the current state is kept as <dir>.before-restore-…)');
+      return { code: 0, stdout: json(restore(pos[0], dir)), stderr: 'Restored. Start the server again; all sessions start fresh.\n' };
+    }
+    if (cmd === 'self-check') {
+      const { selfCheck } = await import('../lib/manager/maintenance.mjs');
+      const r = await selfCheck(env);
+      return { code: r.ok ? 0 : 1, stdout: json(r), stderr: '' };
     }
 
     const mgr = openManager({ env, factories: deps.factories });

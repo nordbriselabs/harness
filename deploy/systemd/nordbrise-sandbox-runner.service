@@ -1,0 +1,36 @@
+# Sandbox runner on the VPS host: runs specialist commands in bubblewrap (no network, only the
+# project directory). Runs as the unprivileged user nordbrise (uid 10001, same as the manager
+# container), connects to the manager on 127.0.0.1:4780. See docs/CLOUD_DEPLOYMENT.md.
+[Unit]
+Description=NORDbrise sandbox runner
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=nordbrise
+Group=nordbrise
+Environment=NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner
+ExecStart=/opt/node22/bin/node /opt/nordbrise/bin/runner.mjs run
+Restart=always
+RestartSec=5
+# Hardening. RestrictNamespaces is NOT set: bubblewrap needs user namespaces.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/srv/nordbrise/projects /var/lib/nordbrise-runner
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+TasksMax=512
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
