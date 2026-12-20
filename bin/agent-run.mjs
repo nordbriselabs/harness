@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { explainRoute, openContext, provider } from '../lib/control.mjs';
-import { classifyError } from '../lib/providers/base.mjs';
+import { classifyError, redact } from '../lib/providers/base.mjs';
 import { keyVars } from '../lib/providers/index.mjs';
 import { loadAgent, projectInstructions, runAgent } from '../lib/runtime.mjs';
 import { agentToolNames, createToolbox } from '../lib/tools.mjs';
@@ -74,6 +74,10 @@ export async function main(argv, deps = {}) {
   const runId = randomUUID();
   try {
     ctx = openContext(projectDir, { ...deps.contextDeps, env });
+    // Every process of an autonomous run can read the environment (/proc/<pid>/environ, scripts the
+    // agent writes): a provider key there is exposed to the agents. Refuse instead of using it.
+    const exposed = env.HARNESS_AUTONOMOUS === '1' ? keyVars(ctx.config).filter((k) => env[k]) : [];
+    if (exposed.length) throw new Error(`${exposed.join(', ')} is set in an autonomous run, where every agent can read it; remove it from the environment (see docs/ai-layer.md, section 4)`);
     const task = (deps.readTask ?? readTask)(args.taskFile ?? '');
     const agent = loadAgent(projectDir, args.agent);
     const decision = explainRoute(ctx, {
@@ -109,8 +113,9 @@ export async function main(argv, deps = {}) {
       invalidActions: r.invalidActions, retries: r.retries, fallbacks: r.fallbacks, inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, costUsd: r.usage.costUsd, costBasis: r.usage.costBasis,
       ...(r.ok ? {} : { failureKind: r.stopReason }) };
     ctx.store.append('runs', end);
-    const summary = { ...end, final: r.final, route: { reasons: decision.reasons } };
-    return { code: r.ok ? 0 : 1, stdout: args.json ? `${JSON.stringify(summary, null, 2)}\n` : `${r.final}\n`, stderr: r.ok ? '' : `agent-run: ${args.agent} stopped (${r.stopReason})\n` };
+    const final = redact(r.final);
+    const summary = { ...end, final, route: { reasons: decision.reasons } };
+    return { code: r.ok ? 0 : 1, stdout: args.json ? `${JSON.stringify(summary, null, 2)}\n` : `${final}\n`, stderr: r.ok ? '' : `agent-run: ${args.agent} stopped (${r.stopReason})\n` };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { code: 1, stdout: '', stderr: `agent-run: ${msg}\n` };

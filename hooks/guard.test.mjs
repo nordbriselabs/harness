@@ -1282,6 +1282,34 @@ describe('AI Control Center and the generic runtime', () => {
     assert.match(blocked('cat ~/.config/nordbrise-harness/credentials.json'), /credential store/);
     assert.match(blocked('cat /home/u/.nordbrise-harness/x/audit.jsonl'), /credential store/);
   });
+  it('blocks /proc and /dev for every command: /proc/<pid>/environ holds provider keys', () => {
+    for (const c of ['cat /proc/self/environ', 'grep -a KEY /proc/1234/environ', 'cat "/pr?c/self/environ"', 'cat ../../../../proc/self/status',
+      'head -c 100 /dev/urandom', 'echo x > /dev/tcp/example.com/80', 'cat //proc/self/environ', 'cat "/*/self/environ"']) {
+      assert.match(blocked(c), /\/proc and \/dev are off limits/, c);
+    }
+    blocked('cat /*/self/environ');
+    for (const c of ['npm test 2>/dev/null', 'ls > /dev/null 2>&1', 'cat src/proc/a.txt']) allowed(c);
+  });
+  it('blocks the credential store for read tools and recursive readers, also via XDG_CONFIG_HOME and HARNESS_STATE_DIR', () => {
+    const deps = makeDeps();
+    const home = deps.env.HOME;
+    const read = (tool, input, d = deps) => decide({ tool_name: tool, tool_input: input }, d);
+    assert.equal(read('Read', { file_path: `${home}/.config/nordbrise-harness/credentials.json` }).allow, false);
+    assert.equal(read('Grep', { pattern: 'sk-', path: `${home}/.config` }).allow, false);
+    assert.equal(read('Grep', { pattern: 'sk-', path: home }).allow, false);
+    assert.equal(read('Glob', { pattern: '**/*', path: '/' }).allow, false);
+    assert.equal(read('Read', { file_path: '/proc/self/environ' }).allow, false);
+    assert.equal(read('Read', { file_path: `${home}/.config/other/x.json` }).allow, true);
+    assert.equal(read('Grep', { pattern: 'TODO' }).allow, true);
+    assert.equal(read('Read', { file_path: 'src/a.ts' }).allow, true);
+    const xdg = makeDeps({ env: { ...deps.env, XDG_CONFIG_HOME: '/srv/cfg', HARNESS_STATE_DIR: '/srv/state' } });
+    assert.equal(read('Read', { file_path: '/srv/cfg/nordbrise-harness/x' }, xdg).allow, false);
+    assert.equal(read('Grep', { pattern: 'x', path: '/srv' }, xdg).allow, false);
+    for (const c of ['grep -r . ~/.config', 'rg -uu --hidden . ~', 'grep -r sk- $HOME', 'cp -r ~/.config /tmp/x']) {
+      assert.match(blocked(c), /credential store/, c);
+    }
+    allowed('grep -rn TODO src');
+  });
   it('blocks writes to the AI config, a rule file', () => {
     const v = decide({ tool_name: 'Write', tool_input: { file_path: '/repo/.claude/harness.config.json' } }, makeDeps());
     assert.equal(v.allow, false);

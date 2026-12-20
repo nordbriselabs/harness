@@ -86,6 +86,8 @@ Ein Tool-Loop für jedes Modell. Er nutzt native Tool-Aufrufe, wenn der Provider
 JSON-Aktionsprotokoll über strukturierte Ausgabe (`{"action":"tool"|"final", …}`). Sessions
 werden fortgesetzt, wo der Provider sie kann. Alte Tool-Ausgaben werden ab einem Budget gekürzt.
 Ungültige Aktionen und Antworten ohne strukturierte Ausgabe werden bis zu zweimal neu angefragt.
+Native Fehlversuche haben einen eigenen Zähler. Ist er erschöpft, gilt der Lauf als gescheitert,
+nicht als Ergebnis. Token- und Kostensummen gibt es nur, wenn jeder Zug sie gemeldet hat.
 Beim Wechsel auf einen Fallback-Provider bleibt der Verlauf erhalten, die Session nicht.
 
 Der Agent-Prompt ist dieselbe Datei wie für Claude Code (`.claude/agents/<agent>.md`), die
@@ -172,6 +174,10 @@ nennen.
 | Menschliche Freigabe | zerstörerische Aktionen; im autonomen Lauf abgelehnt |
 | Audit | `audit.jsonl` pro Werkzeugaufruf, `runs.jsonl` pro Lauf, lokal und redigiert |
 | Keine Telemetrie | Kein Datensatz verlässt den Rechner. Netzverkehr nur zum gewählten Provider. |
+| Schlüssel in autonomen Läufen | Jedes Programm eines autonomen Laufs kann die Umgebung lesen, auch über `/proc` oder eigene Skripte. Deshalb stehen dort **nie** Provider-Schlüssel. `agent-run` verweigert den Start, falls doch, und der Guard sperrt `/proc` und `/dev`. |
+| Konfiguration in autonomen Läufen | Nur von `origin/main`, also so, wie du sie gemergt hast. Die Arbeitskopie wird ignoriert. |
+| Claude-CLI als Modell | Ohne Werkzeuge und MCP. Eigenes 0700-Verzeichnis pro Aufruf, nur Nutzer-Einstellungen. Ohne API-, Bedrock- oder Vertex-Variablen, damit keine API-Abrechnung entsteht. |
+| Grenze des Guards | Agents dürfen selbst geschriebenen Code ausführen (`npm test`, `node src/…`). Die Guard-Regeln für Store und `/proc` sind darum eine zusätzliche Schicht, keine Garantie. Die eigentliche Grenze ist, dass es auf dem Rechner eines autonomen Laufs keinen Store und keine Schlüssel gibt. |
 
 ## 5. Entscheidungen
 

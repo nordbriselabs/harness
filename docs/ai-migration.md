@@ -51,9 +51,14 @@ Laufzeit, damit jeder Werkzeugaufruf durch den Guard geht:
 { "agents": { "reviewer": { "runtime": "generic", "provider": "ollama", "model": "auto" } } }
 ```
 
-`orchestrate` ruft für diesen Agent dann `agent-run.mjs` auf. Die Validierung lehnt einen
+`orchestrate` ruft für diesen Agent dann `agent-run.mjs` mit `--provider` und `--model` aus der Zuordnung auf. Die Validierung lehnt einen
 Nicht-Claude-Provider auf der Laufzeit `claude-code` ab. `security-reviewer` bleibt immer auf der
 starken Stufe.
+
+Für die Cloud-Routine gilt: **keine Provider-Schlüssel in der Umgebung „Autopilot“.** Agents
+könnten sie lesen, und `agent-run` verweigert dann den Start. Abgerechnete Provider sind für die
+Routine ohnehin gesperrt. Autonome Läufe lesen die Konfiguration von `origin/main`: Eine Änderung
+wirkt erst, wenn sie gemergt ist.
 
 ## Zurück
 

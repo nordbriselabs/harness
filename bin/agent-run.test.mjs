@@ -71,3 +71,11 @@ test('task files only from the temp directory', async () => {
   const r = await main(['reviewer', '--task-file', new URL('../README.md', import.meta.url).pathname], { projectDir: dir, env });
   assert.match(r.stderr, /temp directory/);
 });
+
+test('refuses an autonomous run while a provider key is in the environment', async () => {
+  const { dir, env } = tempProject();
+  const r = await main(['reviewer', '--task-file', '/tmp/x'], { projectDir: dir, env: { ...env, HARNESS_AUTONOMOUS: '1', OPENAI_API_KEY: 'sk-x' }, readTask: () => 'x' });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /OPENAI_API_KEY is set in an autonomous run/);
+  assert.doesNotMatch(r.stderr, /sk-x/);
+});

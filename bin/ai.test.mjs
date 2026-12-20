@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { main, createControlServer } from './ai.mjs';
 import { tempProject, goodModel } from '../lib/testing/fixtures.mjs';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 test('autonomous runs may only read', async () => {
   const { dir, env } = tempProject();
@@ -90,4 +92,16 @@ test('the web UI rejects a foreign Host header (DNS rebinding)', async (t) => {
 test('the UI server never starts in autonomous runs', () => {
   const { dir, env } = tempProject();
   assert.throws(() => createControlServer(dir, { env: { ...env, HARNESS_AUTONOMOUS: '1' } }), /never runs in autonomous runs/);
+});
+
+test('status --json works without a value; assignments exits 1 when an agent has no valid assignment', async () => {
+  const { dir, env } = tempProject();
+  const s = await main(['status', '--json'], { projectDir: dir, env });
+  assert.equal(s.code, 0);
+  assert.equal(JSON.parse(s.stdout).policy.allowBilledApi, false);
+  writeFileSync(path.join(dir, '.claude/harness.config.json'), JSON.stringify({ agents: { reviewer: { model: 'no-such-model' } } }));
+  const a = await main(['assignments'], { projectDir: dir, env });
+  assert.equal(a.code, 1);
+  assert.match(a.stderr, /no valid assignment for reviewer/);
+  assert.ok(JSON.parse(a.stdout).reviewer.standard.error);
 });

@@ -42,6 +42,7 @@ function flags(rest, multi = []) {
     if (!k.startsWith('--')) { pos.push(k); continue; }
     const name = k.slice(2);
     const v = rest[i + 1];
+    if (name === 'json' && (v === undefined || v.startsWith('--'))) { f.json = 'true'; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${k} needs a value`);
     i += 1;
     if (multi.includes(name)) (f[name] ??= []).push(v); else f[name] = v;
@@ -54,7 +55,7 @@ const json = (/** @type {unknown} */ v) => `${JSON.stringify(v, null, 2)}\n`;
 /** Short human status. @param {any} s */
 function statusText(s) {
   const lines = [`NORDbrise AI Control Center: ${s.project}${s.harnessVersion ? ` (harness ${s.harnessVersion.slice(0, 7)})` : ''}`,
-    `config: ${s.configFile}${s.configExists ? '' : ' (not present: defaults)'}; billed APIs ${s.policy.allowBilledApi ? 'ALLOWED' : 'off (hard limit: cost is always zero)'}`, '', 'Providers:'];
+    `config: ${s.configFile}${s.configSource === 'origin/main' ? ' as merged on origin/main (autonomous run)' : ''}${s.configExists ? '' : ' (not present: defaults)'}${s.configWorkingCopyDiffers ? '; WARNING: the working copy differs and is ignored' : ''}; billed APIs ${s.policy.allowBilledApi ? 'ALLOWED' : 'off (hard limit: cost is always zero)'}`, '', 'Providers:'];
   for (const p of s.providers) {
     lines.push(`  ${p.usable ? '●' : '○'} ${p.name.padEnd(10)} ${p.type.padEnd(18)} ${p.billing.padEnd(12)} ${p.data.padEnd(8)} key:${p.credential.padEnd(10)} ${p.usable ? 'usable' : p.reasons.join('; ') || 'no credential'}`);
   }
@@ -97,7 +98,12 @@ export async function main(argv, deps = {}) {
         throw new Error(`unknown providers subcommand ${sub}`);
       }
       case 'agents': return { code: 0, stdout: json(agents(ctx)), stderr: '' };
-      case 'assignments': return { code: 0, stdout: json(assignments(ctx)), stderr: '' };
+      case 'assignments': {
+        // Exit 1 when an agent has no valid assignment, so the orchestrator falls back to its rule.
+        const a = assignments(ctx);
+        const broken = Object.entries(a).filter(([, v]) => v.standard?.error || v.fastLane?.error).map(([k]) => k);
+        return { code: broken.length ? 1 : 0, stdout: json(a), stderr: broken.length ? `no valid assignment for ${broken.join(', ')}\n` : '' };
+      }
       case 'runs': {
         const { f } = flags(rest);
         const since = f.since ? parseSince(f.since) : undefined;
