@@ -90,22 +90,44 @@ Native Fehlversuche haben einen eigenen Zähler. Ist er erschöpft, gilt der Lau
 nicht als Ergebnis. Token- und Kostensummen gibt es nur, wenn jeder Zug sie gemeldet hat.
 Beim Wechsel auf einen Fallback-Provider bleibt der Verlauf erhalten, die Session nicht.
 
-Der Agent-Prompt ist dieselbe Datei wie für Claude Code (`.claude/agents/<agent>.md`), die
-Werkzeuge kommen aus deren Frontmatter. Die Konfiguration kann sie nur einschränken.
+Der Agent-Prompt ist dieselbe Datei wie für Claude Code (`.claude/agents/<agent>.md`). Die
+Rechte stehen providerneutral in der Frontmatter-Zeile `capabilities:` (Harness-Werkzeugnamen
+wie `read_file`, `run_command`). Ein Test stellt sicher, dass sie genau dasselbe gewähren wie
+die Claude-Code-Zeile `tools:`. Fehlt `capabilities:`, gilt `tools:` zur Kompatibilität. Die
+Konfiguration kann die Rechte nur einschränken.
+
+Projektinstruktionen lädt `lib/instructions.mjs` providerneutral, jede Datei höchstens einmal:
+
+1. die gemeinsamen Regeln `.claude/harness/regeln.md`, immer und ausdrücklich, nicht über eine
+   `@`-Zeile;
+2. `AGENTS.md` als neutrale Projektdatei, aber nur, solange der Guard sie als Regeldatei schützt.
+   Heute tut er das nicht. Sie wird deshalb mit Warnung ignoriert, sonst könnte ein Agent seine
+   eigenen Anweisungen umschreiben. Der Vorschlag dazu steht in `docs/ai-hardening-2026-12.md`;
+3. `CLAUDE.md` zur Kompatibilität. `@`-Importe werden nur eingebettet, wenn sie auf eine
+   gewöhnliche Datei unter den Regelpfaden zeigen (kein Symlink). Andere Importe bleiben mit
+   Warnung draußen, denn eine Datei, die ein Agent ändern kann, darf nicht die Anweisungen
+   späterer Läufe bestimmen. Claude Code selbst bettet jeden Import ein.
+
+Welche Dateien geladen wurden, steht im Lauf-Protokoll (`instructions`).
 
 ### 2.4 Werkzeugschicht (`lib/tools.mjs`)
 
 MCP-förmige Werkzeuge (Name, Beschreibung, JSON-Schema): `read_file`, `list_files`, `search`,
 `write_file`, `edit_file`, `run_command`.
 
-- **Rechte pro Agent**, nie pauschal: Ohne Freigabe in der Frontmatter gibt es das Werkzeug nicht.
+- **Rechte pro Agent**, nie pauschal: Ohne Eintrag in `capabilities:` (oder, zur
+  Kompatibilität, `tools:`) gibt es das Werkzeug nicht.
 - **Guard**: Schreiben, Ändern und Befehle laufen durch `decide()` aus `hooks/guard.mjs`,
   zwangsweise im autonomen Modus. Es gilt also dieselbe Allowlist und derselbe
   Regel-Datei-Schutz wie in Claude Code.
 - **Sandbox**: Pfade nach `realpath` nur im Projekt (auch über Symlinks). `.env`, `.git/`,
   Schlüssel und `credentials.json` sind nie lesbar.
-- **Zerstörerische Aktionen** (`rm -rf`, `git reset --hard`, Force-Push …) brauchen eine
-  menschliche Freigabe. Im autonomen Lauf gibt es keine, also werden sie abgelehnt.
+- **Zerstörerische Aktionen** (`rm -rf`, `git reset --hard`, Force-Push, `find -delete` …)
+  brauchen eine menschliche Freigabe. Es zählt nur ein wörtliches `true` des Freigabe-Callbacks.
+  Kein Callback (`approve: null` in `agent-run.mjs`), `false`, ein anderer Wert oder eine
+  Ausnahme bedeuten Ablehnung. Eine Freigabe hebt den Guard nie auf: Was er verbietet, bleibt
+  verboten. Das Audit hält die Freigabe-Entscheidung fest (`approval`). `agent-run.mjs` hat
+  keinen Freigabekanal, dort werden zerstörerische Aktionen also immer abgelehnt.
 - **Befehle** laufen ohne Provider-Schlüssel in der Umgebung und mit `HARNESS_AUTONOMOUS=1`.
 - **Audit**: Jeder Aufruf erzeugt einen Datensatz (Werkzeug, Ziel, Urteil, Erfolg, Dauer, Fehler).
   Er wird gekürzt und redigiert.

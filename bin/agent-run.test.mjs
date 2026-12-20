@@ -39,8 +39,8 @@ test('runs an agent on the generic runtime with its real prompt, tools and the g
   assert.match(out.final, /Blocked by the harness guard: CLAUDE.md is a rule file/);
   assert.equal(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), 'rules\n');
   assert.ok(calls[0].system.includes('Read `.claude/harness/regeln.md` first'), 'the same agent prompt as in Claude Code');
-  assert.match(calls[0].system, /# Project instructions \(CLAUDE\.md\)\n\nrules$/, 'CLAUDE.md as in Claude Code');
-  assert.equal(calls[0].tools.length, 6, 'implementer: no tools line, all tools');
+  assert.match(calls[0].system, /# Project instructions\n\n<!-- source: CLAUDE\.md -->\nrules$/, 'CLAUDE.md as the compatibility source');
+  assert.equal(calls[0].tools.length, 6, 'implementer: its six neutral capabilities');
   assert.deepEqual([out.provider, out.toolCalls, out.toolErrors], ['claude', 2, 1]);
   const audit = readFileSync(path.join(env.HARNESS_STATE_DIR, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(audit.map((a) => [a.tool, a.verdict]), [['read_file', 'allowed'], ['write_file', 'denied']]);
@@ -78,4 +78,26 @@ test('refuses an autonomous run while a provider key is in the environment', asy
   assert.equal(r.code, 1);
   assert.match(r.stderr, /OPENAI_API_KEY is set in an autonomous run/);
   assert.doesNotMatch(r.stderr, /sk-x/);
+});
+
+test('agent-run has no approval channel: a destructive command is refused, audited, and nothing is deleted', async () => {
+  const { dir, env } = tempProject();
+  mkdirSync(path.join(dir, 'src'));
+  writeFileSync(path.join(dir, 'src/x.mjs'), 'x\n');
+  const calls = [];
+  const model = (name) => ({
+    ...scripted(calls)(name),
+    async generate(req) {
+      calls.push(req);
+      const base = { text: '', toolCalls: [], stopReason: 'end', usage: { inputTokens: 1, outputTokens: 1, costUsd: null, costBasis: null }, model: req.model, durationMs: 1 };
+      if (!req.messages.some((m) => m.role === 'tool')) return { ...base, toolCalls: [{ id: 'a', name: 'run_command', args: { command: 'rm -rf src' } }] };
+      return { ...base, text: req.messages.at(-1).content };
+    },
+  });
+  const guardDeps = { env: { HOME: dir, HARNESS_AUTONOMOUS: '1' }, projectDir: dir, currentBranch: () => 'claude/1-x', repo: () => 'o/r' };
+  const r = await main(['implementer', '--task-file', '/tmp/x', '--json'], { projectDir: dir, env, guardDeps, readTask: () => 'Clean up', contextDeps: { factories: { 'claude-cli': model } } });
+  assert.match(JSON.parse(r.stdout).final, /needs human approval/);
+  assert.ok(readFileSync(path.join(dir, 'src/x.mjs'), 'utf8'));
+  const audit = readFileSync(path.join(env.HARNESS_STATE_DIR, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(audit.map((a) => [a.tool, a.verdict, a.approval]), [['run_command', 'denied', 'unavailable']]);
 });

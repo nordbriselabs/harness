@@ -17,6 +17,8 @@ const MATCHERS = [
   '^(Edit|Write|NotebookEdit|MultiEdit)$',
   '^(WebFetch|WebSearch)$',
   '^[Mm][Cc][Pp]__',
+  // Read tools: /proc, /dev and the AI layer's credential store (guard checkRead).
+  '^(Read|Grep|Glob|LS|NotebookRead)$',
 ];
 
 /**

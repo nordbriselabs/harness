@@ -33,6 +33,14 @@ node .claude/harness/bin/ai.mjs serve         # Web-Oberfläche auf 127.0.0.1, U
   `"providers": {"ollama": {"enabled": true, "models": [{"id": "qwen2.5-coder:14b", "tier": "balanced"}]}}`.
   Anschließend `ai.mjs providers test ollama`. Achtung: Ollama läuft nur auf deinem Rechner, nicht in
   der Cloud-Routine.
+- **Lokal und kostenlos (OpenAI-kompatibler Server: llama.cpp, vLLM, LM Studio)**: Ebenfalls
+  erlaubt. Ohne `apiKeyEnv` sendet der Adapter keinen Schlüssel. `billing: "free"` und
+  `data: "local"` sind nur mit einer Loopback-Adresse gültig:
+  `"providers": {"local": {"type": "openai-compatible", "enabled": true, "billing": "free", "data": "local", "baseUrl": "http://127.0.0.1:8088/v1", "models": [{"id": "qwen2.5-3b", "tier": "fast"}]}}`
+  und `"local"` in `policy.providerAllowlist`. Ganz ohne Anthropic: zusätzlich
+  `"claude": {"enabled": false}` und alle Agents auf `"runtime": "generic"`
+  (Beispiel: `bin/no-anthropic.test.mjs`). Dann braucht es mindestens ein Modell mit
+  `"tier": "strong"`, sonst hat `security-reviewer` (`minTier: strong`) keine Zuordnung.
 - **Abgerechnete APIs (OpenAI, xAI, Gemini, DeepSeek, Anthropic-API)**: Gesperrt durch die harte
   Grenze 1 („Kosten immer 0“). Einschalten erfordert zwei Änderungen durch dich. Erstens die harte
   Grenze in `regeln.md` im Harness-Repo. Zweitens in `.claude/harness.config.json`:

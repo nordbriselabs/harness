@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { explainRoute, openContext, provider } from '../lib/control.mjs';
 import { classifyError, redact } from '../lib/providers/base.mjs';
 import { keyVars } from '../lib/providers/index.mjs';
-import { loadAgent, projectInstructions, runAgent } from '../lib/runtime.mjs';
+import { loadInstructions } from '../lib/instructions.mjs';
+import { loadAgent, runAgent } from '../lib/runtime.mjs';
 import { agentToolNames, createToolbox } from '../lib/tools.mjs';
 
 const USAGE = 'usage: agent-run.mjs <agent> --task-file <file in the temp dir> [--title <t>] [--label <l>]... [--category <c>] [--provider <p>] [--model <m>] [--json]';
@@ -46,9 +47,9 @@ export function parseArgs(argv) {
   return a.taskFile ? a : null;
 }
 
-/** Appends the project instructions to the agent prompt, as Claude Code does. @param {string} body @param {string} rules */
+/** Appends the project instructions to the agent prompt. @param {string} body @param {string} rules */
 function withInstructions(body, rules) {
-  return rules ? `${body}\n\n# Project instructions (CLAUDE.md)\n\n${rules}` : body;
+  return rules ? `${body}\n\n# Project instructions\n\n${rules}` : body;
 }
 
 /** Task files come only from the temp directory (like gh-write body files). @param {string} file */
@@ -88,18 +89,20 @@ export async function main(argv, deps = {}) {
       .map((c) => ({ provider: provider(ctx, c.provider), model: c.model }));
     const agentCfg = ctx.config.agents[args.agent];
     const toolbox = createToolbox({
-      projectDir, allowed: agentToolNames(agent.tools, agentCfg?.tools), env, keyVars: keyVars(ctx.config),
+      projectDir, allowed: agentToolNames(agent, agentCfg?.tools), env, keyVars: keyVars(ctx.config),
       audit: (r) => ctx.store.append('audit', r), approve: null, maxOutput: ctx.config.limits.toolOutputChars,
       guardDeps: deps.guardDeps, agent: args.agent, runId,
     });
+    const instructions = loadInstructions(projectDir);
     const base = { runId, agent: args.agent, category: decision.task.category, runtime: 'generic' };
-    ctx.store.append('runs', { event: 'start', ...base, provider: decision.provider, model: decision.model, reasons: decision.reasons });
+    ctx.store.append('runs', { event: 'start', ...base, provider: decision.provider, model: decision.model, reasons: decision.reasons,
+      instructions: instructions.sources.map((x) => x.file), instructionWarnings: instructions.warnings });
     const t0 = Date.now();
     const signal = AbortSignal.timeout(agentCfg?.timeoutMs ?? ctx.config.limits.taskTimeoutMs);
     let r;
     try {
       r = await runAgent({
-        candidates, system: withInstructions(agent.body, projectInstructions(projectDir)), task, toolbox, signal,
+        candidates, system: withInstructions(agent.body, instructions.text), task, toolbox, signal,
         maxTurns: agentCfg?.maxTurns ?? ctx.config.limits.maxTurns, maxRetries: ctx.config.routing.fallback.maxRetries,
         onEvent: (e) => { if (e.type === 'turn' || e.type === 'fallback') ctx.store.recordHealth(e.provider ?? e.to?.split('/')[0], { ok: true }); },
       });
@@ -115,7 +118,7 @@ export async function main(argv, deps = {}) {
     ctx.store.append('runs', end);
     const final = redact(r.final);
     const summary = { ...end, final, route: { reasons: decision.reasons } };
-    return { code: r.ok ? 0 : 1, stdout: args.json ? `${JSON.stringify(summary, null, 2)}\n` : `${final}\n`, stderr: r.ok ? '' : `agent-run: ${args.agent} stopped (${r.stopReason})\n` };
+    return { code: r.ok ? 0 : 1, stdout: args.json ? `${JSON.stringify(summary, null, 2)}\n` : `${final}\n`, stderr: instructions.warnings.map((w) => `agent-run: ${w}\n`).join('') + (r.ok ? '' : `agent-run: ${args.agent} stopped (${r.stopReason})\n`) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { code: 1, stdout: '', stderr: `agent-run: ${msg}\n` };

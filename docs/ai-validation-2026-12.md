@@ -120,6 +120,8 @@ bestätigten Punkte sind behoben und durch Tests abgedeckt.
 
 ## 5. Nicht getestet
 
+Fortgeschrieben im Härtungsdurchlauf: `docs/ai-hardening-2026-12.md`, Abschnitte 6 und 7.
+
 - **Fremde Provider live**: Es gibt keine API-Schlüssel, und die Hosts der Anbieter sind in dieser
   Umgebung nicht freigegeben. Abgerechnete APIs sind nach harter Grenze 1 ohnehin gesperrt. Ollama
   ließ sich hier nicht installieren. Für diese Adapter ist keine Integration als „fertig“
