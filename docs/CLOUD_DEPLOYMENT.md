@@ -32,7 +32,9 @@ Dateirechte selbst; die systemd-Härtung (`InaccessiblePaths`) ist eine zweite S
 | `/etc/nordbrise/master.key` | root:10001 | 0440 |
 | `/srv/nordbrise/data` | 10001:10001 | 0700 |
 | `/srv/nordbrise/projects` | 10001:10003 | 0710 (Runner darf durch, aber nicht auflisten) |
-| `/srv/nordbrise/projects/<p>` freigegeben | 10001:10003 | 2770 |
+| `/srv/nordbrise/projects/<p>` freigegeben | 10001:10003 | 3770 (Sticky-Bit: `.git` kann der Runner nicht wegschieben) |
+| … darin die Arbeitsdateien | 10002:10003 | Gruppe wie Besitzer (der Manager liest mit) |
+| … darin `.git` | 10001:10003 | 2750, Dateien ohne Gruppen-Schreibrecht: der Manager führt dort `git` aus, eine vom Runner eingeschleuste Git-Konfiguration liefe sonst mit Manager-Rechten |
 | `/srv/nordbrise/projects/<p>` nicht freigegeben | 10001:10003 | 0700 |
 | `/var/lib/nordbrise-runner` | 10002:10002 | 0700 |
 
@@ -172,11 +174,16 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env exec manager node b
 
 ## 8. Sandbox-Runner verbinden
 
-0. Die Projekte, an denen der Runner arbeiten darf, auf Dateiebene freigeben (als root, Runner
-   gestoppt). Alle anderen Projekte bleiben für ihn unlesbar:
+0. Projekte anlegen und die freigeben, an denen der Runner arbeiten darf (als root, Runner
+   gestoppt; `setup` und `release` verweigern sonst). Alle anderen bleiben für ihn unlesbar.
+   Ein Projekt immer mit `add` anlegen: Das legt den Ordner privat an (0700). Ein Ordner, der
+   ohne `add` entsteht (z. B. `git clone` als root mit Umask 022), ist für den Runner lesbar,
+   bis `setup` läuft; `verify` meldet das als `FAIL`, und der Runner startet dann nicht.
 
 ```bash
-/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs release <projekt>
+N=/opt/node22/bin/node; I=/opt/nordbrise/deploy/isolation.mjs
+$N $I add <projekt> && git clone <url> /srv/nordbrise/projects/<projekt> && $N $I setup
+$N $I release <projekt>
 ```
 
 1. Im Control Center: Reiter **Runner** → „Runner anlegen“ → Art **Sandbox (auf dem Server)**,
@@ -200,10 +207,13 @@ cp /opt/nordbrise/deploy/systemd/nordbrise-sandbox-runner.service /etc/systemd/s
 systemctl daemon-reload && systemctl enable --now nordbrise-sandbox-runner
 ```
 
-4. Die tatsächlichen Rechte prüfen. Der Befehl liest uid, gid und Gruppen der **laufenden**
-   Prozesse aus `/proc` und versucht dann wirklich, als Runner bzw. Manager zu lesen, aufzulisten
-   und zu schreiben: Hauptschlüssel, jede Datei der Zentrale, jedes Projekt, den Statusordner.
-   Jede Abweichung ist ein `FAIL`; der Exit-Code ist dann 1.
+4. Die tatsächlichen Rechte prüfen. Der Befehl liest uid, gid, Gruppen, Capabilities und
+   `NoNewPrivs` der **laufenden** Prozesse aus `/proc` und versucht dann wirklich, als Runner bzw.
+   Manager zu lesen, aufzulisten und zu schreiben: Hauptschlüssel, jede Datei der Zentrale, jedes
+   Projekt und dessen `.git`, den Statusordner. Außerdem meldet er Hardlinks aus nicht
+   freigegebenen in freigegebene Projekte. Jede Abweichung ist ein `FAIL`; der Exit-Code ist
+   dann 1. Dieselbe Prüfung (mit den festen ids) läuft vor jedem Start des Runners
+   (`ExecStartPre`): Schlägt sie fehl, startet er nicht.
 
 ```bash
 /opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs verify \

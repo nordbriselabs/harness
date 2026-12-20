@@ -133,16 +133,27 @@ systemctl restart nordbrise-sandbox-runner
 ### Projekte für den Sandbox-Runner freigeben oder sperren
 
 Der Runner liest und schreibt nur Projekte, die auf Dateiebene freigegeben sind
-(`deploy/isolation.mjs`, als root). Vor `release` den Runner stoppen: Das Werkzeug sperrt den
-Ordner, übergibt den Baum ohne Symlinks zu folgen an `nordbrise-manager:nordbrise-projects` und
-öffnet ihn erst danach. `revoke` sperrt sofort für neue Zugriffe. Ein gerade laufender Befehl
-in diesem Projekt wird damit nicht abgebrochen; dafür den Runner neu starten.
+(`deploy/isolation.mjs`, als root). `setup` und `release` verweigern, solange ein Prozess mit
+der uid des Runners läuft: Sie ändern einen Baum, in den der Runner geschrieben hat. Das
+Werkzeug sperrt den Ordner, geht ihn über Datei-Deskriptoren durch (folgt keinem Symlink, auch
+nicht in Zwischenpfaden), gibt die Arbeitsdateien dem Runner und `.git` dem Manager (nur lesbar
+für den Runner) und öffnet den Ordner erst danach.
+
+`revoke` sperrt sofort für neue Zugriffe; ein laufender Befehl wird damit nicht abgebrochen,
+dafür den Runner neu starten. **Was der Runner gelesen hat, solange das Projekt freigegeben war,
+gilt als offengelegt:** Er kann es in ein anderes freigegebenes Projekt kopiert haben. Hardlinks
+dorthin meldet `verify`; Kopien kann keine Prüfung erkennen.
+
+Dateien, die Programme im Runner mit Rechten 0600 anlegen (manche Editoren, Caches), kann der
+Manager nicht lesen. Das ist kein Leck, kann aber seine Anzeige (z. B. `git status`) stören;
+`setup` (Runner gestoppt) richtet die Rechte wieder.
 
 ```bash
 N=/opt/node22/bin/node; I=/opt/nordbrise/deploy/isolation.mjs
 systemctl stop nordbrise-sandbox-runner && $N $I release <projekt> && systemctl start nordbrise-sandbox-runner
 $N $I revoke <projekt> && systemctl restart nordbrise-sandbox-runner
 $N $I status
+$N $I add <neues-projekt>    # leer und privat; dann hineinklonen und setup (Runner gestoppt)
 ```
 
 Danach und nach jedem Update die tatsächlichen Rechte prüfen (`verify`, siehe
@@ -155,6 +166,7 @@ Hauptschlüssel und die Daten der Zentrale lesen. Umstellen (als root):
 
 ```bash
 systemctl stop nordbrise-sandbox-runner
+groupmod -n nordbrise-manager nordbrise && usermod -l nordbrise-manager -d /nonexistent nordbrise
 groupadd --system --gid 10002 nordbrise-runner
 useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /var/lib/nordbrise-runner --shell /usr/sbin/nologin nordbrise-runner
 groupadd --system --gid 10003 nordbrise-projects
@@ -165,10 +177,27 @@ cp /opt/nordbrise/deploy/systemd/nordbrise-sandbox-runner.service /etc/systemd/s
 nb up -d --build && systemctl start nordbrise-sandbox-runner
 ```
 
-Den alten Benutzer `nordbrise` (uid 10001 auf dem Host) danach nicht mehr für den Runner
-verwenden. Weil der Runner bis dahin den Hauptschlüssel und die verschlüsselten Zugänge lesen
-konnte: Lief dort je Code aus nicht vertrauenswürdiger Quelle, die gespeicherten Zugänge
-(Provider-Schlüssel, GitHub-Token) beim Anbieter widerrufen und neu eintragen.
+Der alte Benutzer `nordbrise` heißt danach `nordbrise-manager` und ist nur noch die uid des
+Containers.
+
+**Hauptschlüssel erneuern.** Bis zur Umstellung konnte der Runner den Hauptschlüssel und die
+verschlüsselten Zugänge lesen. Wer sicher gehen will (Pflicht, wenn dort je Code aus nicht
+vertrauenswürdiger Quelle lief), erneuert beides. Ein neues Eintragen allein genügt nicht: Es
+würde mit dem alten, womöglich bekannten Schlüssel verschlüsselt.
+
+1. Im Control Center (Reiter **Cloud-Agenten**) alle gespeicherten Zugänge löschen und sie beim
+   jeweiligen Anbieter widerrufen (GitHub-Token, API-Schlüssel).
+2. Neuen Schlüssel erzeugen und die Zentrale neu starten:
+
+   ```bash
+   nb stop manager
+   (umask 0277 && openssl rand -hex 32 > /etc/nordbrise/master.key.new) && mv /etc/nordbrise/master.key.new /etc/nordbrise/master.key
+   /opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs setup
+   nb up -d manager
+   ```
+
+3. Neue Zugänge beim Anbieter erzeugen und im Control Center eintragen. Die neue Offline-Kopie
+   des Schlüssels ersetzt die alte. Alte Backups enthalten nur noch widerrufene Zugänge.
 
 Betriebssystem: `unattended-upgrades` installiert Sicherheitsupdates. Für Kernel-Updates
 gelegentlich neu starten. Docker-Images: `nb pull && nb up -d` (Caddy).

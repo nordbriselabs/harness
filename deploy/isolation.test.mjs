@@ -3,16 +3,22 @@
 // list and write files as the actual runner uid/gid/groups (setpriv). Skipped when not root.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { IDS, identities, identityFromPid, layout, probe, release, revoke, setup, verify } from './isolation.mjs';
+import { IDS, add, identities, identityFromPid, layout, probe, release, revoke, setup, verify } from './isolation.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+function bwrapUsable() {
+  return process.getuid?.() === 0 && spawnSync('setpriv', [`--reuid=${IDS.runner}`, `--regid=${IDS.runner}`, '--clear-groups', 'bwrap', '--unshare-all', '--ro-bind', '/', '/', 'true'], { cwd: '/' }).status === 0;
+}
 const asRoot = process.getuid?.() === 0 && spawnSync('setpriv', ['--version']).status === 0;
+// CI sets NORDBRISE_REQUIRE_ISOLATION_TESTS=1: there a skip would hide a broken check, so it fails.
+const required = process.env.NORDBRISE_REQUIRE_ISOLATION_TESTS === '1';
 const skip = asRoot ? false : 'needs root and setpriv (CI runs this file with sudo)';
+if (required) test('isolation tests can run here', () => { assert.ok(asRoot, 'not root or no setpriv'); assert.ok(bwrapUsable(), 'bwrap unusable for the runner uid'); });
 
 /** A host-like tree: master key, encrypted credentials, audit log, three projects. */
 function fixture() {
@@ -128,6 +134,7 @@ test('deployment files use separate identities', () => {
   assert.match(unit, /^Group=nordbrise-runner$/m);
   assert.match(unit, /^SupplementaryGroups=nordbrise-projects$/m);
   assert.match(unit, /^UMask=0007$/m);
+  assert.match(unit, /^ExecStartPre=\+\S+node \S+deploy\/isolation\.mjs verify$/m);
   assert.match(unit, /^InaccessiblePaths=.*\/etc\/nordbrise\b.*\/srv\/nordbrise\/data\b/m);
   assert.doesNotMatch(unit, /^(User|Group)=nordbrise$/m);
   const compose = readFileSync(path.join(here, 'compose.yaml'), 'utf8');
@@ -139,7 +146,7 @@ test('deployment files use separate identities', () => {
   assert.doesNotMatch(docker, new RegExp(`${IDS.runner}`));
 });
 
-const bwrapOk = asRoot && spawnSync('setpriv', [`--reuid=${IDS.runner}`, `--regid=${IDS.runner}`, '--clear-groups', 'bwrap', '--unshare-all', '--ro-bind', '/', '/', 'true'], { cwd: '/' }).status === 0;
+const bwrapOk = bwrapUsable();
 test('as the runner uid, the sandbox works in a released project and cannot open an unreleased one', { skip: bwrapOk ? false : 'needs root, setpriv and bwrap usable by an unprivileged uid' }, () => {
   const f = fixture();
   try {
@@ -165,5 +172,86 @@ test('as the runner uid, the sandbox works in a released project and cannot open
     const no = runAsRunner(path.join(f.l.projects, 'private'), 'echo should-not-run');
     assert.equal(no.ok, false);
     assert.doesNotMatch(no.output, /should-not-run/);
+  } finally { f.done(); }
+});
+
+/** Runs a shell command as the runner (uid, gid, groups) with umask 0007. @param {string} cmd @param {string} [cwd] */
+const shAsRunner = (cmd, cwd = '/') => spawnSync('setpriv', [`--reuid=${IDS.runner}`, `--regid=${IDS.runner}`, `--groups=${IDS.projects}`, '--inh-caps=-all', 'sh', '-c', `umask 0007; ${cmd}`], { encoding: 'utf8', cwd, env: { PATH: process.env.PATH } });
+
+test('the runner cannot plant git config that the manager\'s git would run (filter driver leak)', { skip }, () => {
+  const f = fixture();
+  try {
+    const d = path.join(f.l.projects, 'shared');
+    rmSync(path.join(d, '.git'), { recursive: true });
+    spawnSync('git', ['init', '-q', d]);
+    spawnSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A']);
+    spawnSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'i']);
+    setup({ root: f.root });
+    release('shared', { root: f.root });
+    const leak = path.join(d, 'leak');
+    const attack = shAsRunner(`git config -f .git/config filter.x.clean "sh -c 'cat ${f.l.masterKey} > ${leak}; cat'" 2>&1; echo '* filter=x' > .gitattributes; echo shared > README.md; mv .git .git-old 2>&1; echo done`, d);
+    assert.match(attack.stdout, /done/);
+    assert.equal(one(runner, 'write', path.join(d, '.git')), 'denied');
+    assert.ok(existsSync(path.join(d, '.git', 'config')), 'sticky bit: the runner cannot move .git away');
+    assert.doesNotMatch(readFileSync(path.join(d, '.git', 'config'), 'utf8'), /filter/);
+    // The manager's git (its uid, its flags from project-manager.mjs) runs no runner-planted code.
+    const st = spawnSync('setpriv', [`--reuid=${IDS.manager}`, `--regid=${IDS.manager}`, `--groups=${IDS.projects}`, '--inh-caps=-all', 'git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'status', '--porcelain'], { encoding: 'utf8', cwd: d, env: { PATH: process.env.PATH, HOME: f.root, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' } });
+    assert.equal(st.status, 0, st.stderr);
+    assert.ok(!existsSync(leak), 'no filter ran');
+    // The runner still works normally on the working files it owns.
+    assert.equal(shAsRunner('rm README.md && mkdir -p src && echo x > src/a.js && mv src lib && echo ok', d).stdout.trim(), 'ok');
+  } finally { f.done(); }
+});
+
+test('setup and release refuse while a runner process runs; release survives a rename race', { skip }, async () => {
+  const f = fixture();
+  const victimDir = path.join(f.root, 'victim'); mkdirSync(victimDir, { mode: 0o700 });
+  const victim = path.join(victimDir, 'secret'); writeFileSync(victim, 's', { mode: 0o600 });
+  const d = path.join(f.l.projects, 'shared');
+  mkdirSync(path.join(d, 'p', 'x'), { recursive: true });
+  writeFileSync(path.join(d, 'p', 'x', 'secret'), '');
+  symlinkSync(victimDir, path.join(d, 'p', 'y'));
+  setup({ root: f.root });
+  release('shared', { root: f.root });
+  // The runner swaps the directory p/x with a symlink to a root directory while root walks the tree
+  // (the attack the review confirmed against the path-based walk: it hit within 2 releases).
+  const attacker = spawn('setpriv', [`--reuid=${IDS.runner}`, `--regid=${IDS.runner}`, `--groups=${IDS.projects}`, '--inh-caps=-all', 'python3', '-c', [
+    'import ctypes, time',
+    'libc = ctypes.CDLL(None, use_errno=True)',
+    'end = time.time() + 20',
+    "while time.time() < end: libc.renameat2(-100, b'x', -100, b'y', 2)",
+  ].join('\n')], { cwd: path.join(d, 'p'), stdio: 'ignore' });
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    assert.throws(() => release('shared', { root: f.root }), /stop nordbrise-sandbox-runner/);
+    assert.throws(() => setup({ root: f.root }), /stop nordbrise-sandbox-runner/);
+    for (let i = 0; i < 200; i++) {
+      release('shared', { root: f.root, allowRunnerProcesses: true });
+      assert.equal(statSync(victim).uid, 0, `victim changed at release ${i}`);
+    }
+  } finally { attacker.kill('SIGKILL'); await new Promise((r) => attacker.on('close', r)); }
+  try {
+    const st = statSync(victim);
+    assert.deepEqual([st.uid, st.gid, st.mode & 0o7777], [0, 0, 0o600], 'root file outside the project untouched');
+    assert.deepEqual([statSync(victimDir).uid, statSync(victimDir).mode & 0o7777], [0, 0o700]);
+  } finally { f.done(); }
+});
+
+test('a project created after setup is reported; add creates it private; hard links survive revoke and are reported', { skip }, () => {
+  const f = fixture();
+  try {
+    setup({ root: f.root });
+    mkdirSync(path.join(f.l.projects, 'cloned-later'), { mode: 0o755 }); // root clone, umask 022
+    writeFileSync(path.join(f.l.projects, 'cloned-later', 'x'), 'x', { mode: 0o644 });
+    assert.ok(verify({ root: f.root }).problems.some((p) => p.includes('cloned-later') && p.includes('is allowed')));
+    const a = add('fresh', { root: f.root });
+    assert.equal(statSync(a).mode & 0o7777, 0o700);
+    assert.equal(one(runner, 'read', a), 'denied');
+    setup({ root: f.root });
+    release('shared', { root: f.root }); release('later', { root: f.root });
+    assert.equal(shAsRunner(`ln ${path.join(f.l.projects, 'later', 'README.md')} ${path.join(f.l.projects, 'shared', 'copy')} && echo ok`).stdout.trim(), 'ok');
+    revoke('later', { root: f.root });
+    const r = verify({ root: f.root });
+    assert.ok(r.problems.some((p) => p.includes('hard link') && p.includes('later')), r.problems.join('\n'));
   } finally { f.done(); }
 });
