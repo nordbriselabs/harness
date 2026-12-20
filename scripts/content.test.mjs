@@ -301,7 +301,14 @@ test('propose-milestone writes milestones through gh-write, not gh api', () => {
   assert.doesNotMatch(text, /gh api -X|--jq \.full_name/);
 });
 
+test('sync-projects is paused (PR #10): no automatic trigger, manual dispatch only', () => {
+  const active = read('.github/workflows/sync-projects.yml').replace(/^\s*#.*$/gm, '');
+  assert.ok(!active.includes('workflow_run:'), 'the automatic trigger after self-test is off while paused');
+  assert.ok(active.includes('workflow_dispatch:'));
+});
+
 test('sync-projects runs sync.mjs only after a green self-test on a push to main', () => {
+  // While paused, the workflow_run trigger is commented out; it must come back unchanged.
   const text = read('.github/workflows/sync-projects.yml');
   for (const s of ['workflow_run:', 'workflows: [self-test]', 'branches: [main]',
     "github.event.workflow_run.conclusion == 'success'", "github.event.workflow_run.event == 'push'",
