@@ -164,13 +164,34 @@ im Browser und registriere:
 3. die 10 Recovery-Codes, die genau einmal angezeigt werden. Sie gehören offline an einen
    sicheren Ort, getrennt vom Backup-Schlüssel.
 
+Nur **YubiKeys mit gültiger Yubico-Attestierung** werden angenommen (`docs/WEBAUTHN_SECURITY.md`).
+Fragt der Browser „Marke und Modell des Sicherheitsschlüssels anzeigen?“, mit **Zulassen**
+antworten, sonst wird der Schlüssel abgelehnt. Passkeys aus Handy oder Passwortmanager werden
+abgelehnt. Danach Plan 1 in `docs/TEST_PLANS.md` durchgehen.
+
 Danach meldest du dich nur noch mit einem der Schlüssel an. Eine Passwort-Anmeldung gibt es nicht.
 
 ```bash
 docker compose -f deploy/compose.yaml --env-file deploy/.env exec manager node bin/manager.mjs self-check
 ```
 
-`self-check` prüft Origin, Hauptschlüssel, Schema, Sandbox und Schlüssel des Owners.
+`self-check` prüft:
+
+- Origin (https) und Sandbox-Modus;
+- Hauptschlüssel außerhalb der Daten und nicht für andere lesbar;
+- Daten- und Projektverzeichnis für andere geschlossen; Zentrale läuft nicht als root;
+- Schema; Owner mit Haupt- und Backup-Schlüssel;
+- neue Schlüssel nur als geprüfte YubiKeys, jeder aktive Schlüssel Yubico-geprüft, nur
+  gerätegebundene Schlüssel;
+- ein Backup, das höchstens 36 Stunden alt und nur für den Besitzer lesbar ist (fehlt direkt nach
+  der Installation, bis der Backup-Timer einmal gelaufen ist);
+- abgerechnete APIs und Cloud-Agenten (nur Anzeige).
+
+Die Trennung von Zentrale und Runner prüft `deploy/isolation.mjs verify` (als root, läuft vor
+jedem Start des Runners automatisch).
+
+Container-Images sind per Digest gepinnt (`deploy/Dockerfile`, `deploy/compose.yaml`);
+Dependabot schlägt Updates als PR vor.
 
 ## 8. Sandbox-Runner verbinden
 
@@ -246,7 +267,12 @@ Im Reiter **Cloud-Agenten** (Owner, mit Schlüssel):
    GitHub-Secret anlegen:
    - Claude mit Abo: `CLAUDE_CODE_OAUTH_TOKEN`, erzeugt mit `claude setup-token` auf dem eigenen
      Rechner;
-   - sonst den API-Schlüssel des Anbieters.
+   - Codex: `OPENAI_API_KEY` — OpenAI-API, **separat abgerechnet**, ein ChatGPT-Abo genügt
+     nicht; vorher ein Ausgabenlimit im OpenAI-Projekt setzen;
+   - Gemini: `GEMINI_API_KEY` — Gemini-API, separat abgerechnet.
+
+   Kostenarten im Überblick: `docs/PROVIDER_INTEGRATIONS.md`, Abschnitt 0. Gepinnte
+   Action-Versionen und Updates: `docs/GITHUB_ACTIONS.md` (Vorlage `dependabot.yml` mitkopieren).
 
    Die Zentrale sieht diese Secrets nie.
 

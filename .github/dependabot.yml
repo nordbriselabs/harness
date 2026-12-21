@@ -1,4 +1,5 @@
-# Update process for the pinned GitHub Actions of this repository (.github/workflows). Dependabot
+# Update process for the pinned GitHub Actions of this repository (.github/workflows) and the
+# container images of deploy/ (Dockerfile base image, Caddy in compose.yaml, both by digest). Dependabot
 # opens a PR that changes the SHA and the version comment; a person reviews the action's diff
 # between the two SHAs before merging. The workflow templates in deploy/workflow-templates are
 # not scanned by Dependabot: see docs/GITHUB_ACTIONS.md for their update steps.
@@ -9,3 +10,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

@@ -1,6 +1,7 @@
 # NORDbrise manager (Control Center, orchestration, cloud tasks). No GPU, no local model.
 # Build from the repository root: docker compose -f deploy/compose.yaml build
-FROM node:22-bookworm-slim
+# Pinned by digest (tag kept for readability); Dependabot (docker) proposes updates.
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 # tar: backups; git: GitHub handoff checks. Nothing else.
 RUN apt-get update \

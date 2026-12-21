@@ -16,7 +16,7 @@ Lokal lässt du den `nb exec manager`-Teil weg.
 |---|---|
 | Healthcheck | `GET /healthz`: Docker prüft alle 30 s. Caddy startet erst, wenn der Manager gesund ist. |
 | Automatischer Neustart | Container `restart: unless-stopped`; Sandbox-Runner `Restart=always` (systemd). |
-| Selbsttest | `node bin/manager.mjs self-check`: Origin, Hauptschlüssel, Schema-Version, Sandbox, Schlüssel des Owners. `node bin/runner.mjs self-test` (als `nordbrise`): bubblewrap, Projektordner, Verbindung. |
+| Selbsttest | `node bin/manager.mjs self-check`: Origin, Hauptschlüssel, Rechte von Daten und Projekten, nicht root, Schema-Version, Sandbox, Schlüssel des Owners, Yubico-Prüfung aller Schlüssel, Alter des Backups. `node bin/runner.mjs self-test` (als `nordbrise`): bubblewrap, Projektordner, Verbindung. |
 | Status | `nb ps`, `systemctl status nordbrise-sandbox-runner`, Reiter „Runner“ (letzter Puls). |
 | Logs | `nb logs -f manager` und `nb logs -f caddy`; Audit-Log im Control Center, Reiter „Protokoll“. Die Logs enthalten keine Zugänge; sie werden geschwärzt. |
 
@@ -105,6 +105,22 @@ nb up -d
    `central.before-restore-<Zeit>` daneben liegen.
 
 Aus restic: zuerst `restic restore` in einen Ordner, dann wie oben.
+
+**Projekte aus restic zurückholen.** Danach stimmen Besitzer und Rechte nicht mehr sicher; die
+Trennung von Zentrale und Runner muss neu gesetzt werden (als root):
+
+```bash
+systemctl stop nordbrise-sandbox-runner
+restic restore latest --target /root/restore --include /srv/nordbrise/projects --include /etc/nordbrise/runner-projects
+rsync -a --delete /root/restore/srv/nordbrise/projects/ /srv/nordbrise/projects/
+cp /root/restore/etc/nordbrise/runner-projects /etc/nordbrise/runner-projects && chown root:root /etc/nordbrise/runner-projects && chmod 0600 /etc/nordbrise/runner-projects
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs setup    # Besitzer/Rechte neu, Freigaben aus der Liste
+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs status
+systemctl start nordbrise-sandbox-runner                         # startet nur, wenn verify besteht
+rm -rf /root/restore
+```
+
+Zuletzt `self-check` (Abschnitt 1) und einmal anmelden.
 
 ## 5. Updates und Migrationen
 
