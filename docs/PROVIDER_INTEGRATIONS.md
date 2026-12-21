@@ -16,13 +16,40 @@ die dokumentierten Anfragen und Antworten nachbilden (`lib/cloud/cloud.test.mjs`
 echten Einsatz eines Anbieters ist ein Live-Test mit kleinem Budget nötig (siehe
 „Nächste Schritte“ unten).
 
+## 0. Kostenarten: was kostet was?
+
+Jeder Anbieter hat genau **eine** Kostenart (`costClass` in `lib/cloud/agents.mjs`). Das Control
+Center zeigt sie in der Spalte „Kostenart“ und in der Anbieterauswahl. Es gibt keinen stillen
+Wechsel: Jede Vorlage und jeder Adapter nimmt nur den Zugang seiner eigenen Kostenart an.
+
+| Kostenart | Wofür | Zugang | Kosten |
+|---|---|---|---|
+| **Claude-Abo (offizielle OAuth-Anmeldung)** | Claude Code in GitHub Actions | `CLAUDE_CODE_OAUTH_TOKEN` aus `claude setup-token` | keine Zusatzkosten; zählt gegen die Nutzungsgrenzen des Abos. Die Vorlage nimmt bewusst **keinen** `ANTHROPIC_API_KEY`. |
+| **Anthropic-API** | Claude Managed Agents; API-Provider `anthropic` | API-Schlüssel aus der Anthropic Console | **separat abgerechnet** pro Token (+ Sitzungslaufzeit bei Managed Agents). Nicht im Claude-Abo enthalten. |
+| **OpenAI-API** | Codex in GitHub Actions; API-Provider `openai-compatible` | `OPENAI_API_KEY` | **separat abgerechnet** pro Token. **Ein ChatGPT-Abo (Plus/Pro/Team) deckt das nicht ab.** Codex in Actions läuft nur mit API-Schlüssel. |
+| **Gemini-API** | Gemini CLI in GitHub Actions; API-Provider `gemini` | `GEMINI_API_KEY` | **separat abgerechnet** (je nach Konto mit Freikontingent). |
+| **Lokale CLI-Anmeldung (lokaler Runner)** | Claude Code CLI, Codex CLI auf dem eigenen Rechner | eigene Anmeldung auf dem Rechner | eigenes Abo; keine Zusatzkosten über die Zentrale. Die Anmeldung verlässt den Rechner nie. |
+
+Dazu kommen bei GitHub Actions die **Actions-Minuten** (öffentliche Repositories frei, private
+im Freikontingent des Kontos).
+
+Schutz vor ungewollten Kosten:
+
+- Abgerechnete Kostenarten sind standardmäßig aus (`allowBilledApi`, Projektrecht `billable`).
+- Kein Rückfall vom Abo auf eine API: Ist das gewählte Modell ein Abo- oder lokales Modell, kommen
+  abgerechnete APIs als Ersatz nicht in Frage, auch wenn `allowBilledApi` an ist (`lib/router.mjs`).
+- Jede abgerechnete Aufgabe braucht ein Budget in USD und eine Freigabe mit Schlüssel.
+- In GitHub Actions gibt es kein Token-Budget, nur eine Laufzeitgrenze (`timeout-minutes`).
+  Für Codex und Gemini deshalb zusätzlich ein **Ausgabenlimit beim Anbieter** setzen
+  (OpenAI: Project → Limits; Google AI Studio: Budget-Alarm).
+
 ## 1. Übersicht
 
 | Anbieter | Art | Ohne PC | Angebunden | Abrechnung |
 |---|---|---|---|---|
 | Claude Managed Agents (Anthropic) | A | ja | ja | abgerechnet (Tokens + Sitzungslaufzeit) |
-| Claude Code in GitHub Actions | A | ja | ja | Claude-Abo (OAuth-Token); Actions-Minuten |
-| Codex in GitHub Actions | A | ja | ja | OpenAI-API abgerechnet; Actions-Minuten |
+| Claude Code in GitHub Actions | A | ja | ja | Claude-Abo (offizieller OAuth-Token); Actions-Minuten |
+| Codex in GitHub Actions | A | ja | ja | OpenAI-API abgerechnet (nicht im ChatGPT-Abo); Actions-Minuten |
 | Gemini CLI in GitHub Actions | A | ja | ja | Gemini-API (Freikontingent, sonst abgerechnet); Actions-Minuten |
 | API-Provider (anthropic, openai, google, xai, deepseek) | B | ja | ja (Phase 1/2) | abgerechnet, standardmäßig aus |
 | Claude Code CLI über den lokalen Runner | C | **nein** | ja | eigenes Claude-Abo |
@@ -83,6 +110,7 @@ es wird nichts nachgebaut.
   - Der Lauf ist über `run-name: nordbrise <taskId>` eindeutig zuzuordnen.
 - **Vorlagen:** `deploy/workflow-templates/nordbrise-{claude,codex,gemini}.yml`. Sie werden in das
   Projekt-Repository kopiert. Das Harness verändert fremde `.github/`-Ordner nie selbst.
+  Gepinnte Action-Versionen, Rechte je Job und Update-Weg (Dependabot): `docs/GITHUB_ACTIONS.md`.
 - **Aufbau der Vorlagen:**
   - Der Agent-Job hat nur Leserechte. Checkout ohne gespeicherte Zugangsdaten.
   - Das Ergebnis wird als Patch-Artefakt hochgeladen.
@@ -98,7 +126,7 @@ es wird nichts nachgebaut.
     nimmt bewusst keinen `ANTHROPIC_API_KEY`: Dieser Weg gilt als nicht abgerechnet und darf nie
     still auf API-Kosten wechseln. Wer über die API abrechnen will, nimmt Managed Agents;
     dort sind Freigabe und Budget Pflicht.
-  - `OPENAI_API_KEY`;
+  - `OPENAI_API_KEY` (OpenAI-API, separat abgerechnet; ein ChatGPT-Abo genügt **nicht**);
   - `GEMINI_API_KEY`.
 - **Kosten:** Mit dem Claude-Abo entstehen keine Zusatzkosten. Codex und Gemini werden über die
   API abgerechnet. Die Obergrenze ist hier eine Laufzeitgrenze (`timeout-minutes`, Abbruch durch
@@ -153,6 +181,8 @@ Die Zentrale zeigt vor jeder abgerechneten Aufgabe Anbieter, Budget und Obergren
 Freigabe an.
 
 ## 6. Nächste Schritte für Live-Tests
+
+Ausführliche Testpläne mit Kostenobergrenzen und Abbruchbedingungen: `docs/TEST_PLANS.md`.
 
 Jeder Schritt braucht die ausdrückliche Freigabe des Owners, wenn Kosten entstehen.
 
