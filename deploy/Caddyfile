@@ -1,0 +1,14 @@
+# TLS (Let's Encrypt, automatic), HSTS from the manager, reverse proxy to the manager.
+{$NORDBRISE_DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 1MB
+	}
+	# The manager answers only for this host name and checks Origin, cookies, CSRF and WebAuthn.
+	# Caddy replaces incoming X-Forwarded-For; the manager trusts only the last hop.
+	reverse_proxy manager:4780
+	log {
+		output stdout
+		format json
+	}
+}

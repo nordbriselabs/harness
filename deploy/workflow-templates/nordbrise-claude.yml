@@ -1,0 +1,132 @@
+# NORDbrise cloud task: Claude Code (anthropics/claude-code-action) in GitHub Actions.
+#
+# A person copies this file to .github/workflows/nordbrise-claude.yml in the project repository; the
+# NORDbrise manager never writes workflow files. The manager only dispatches it (workflow_dispatch)
+# after the owner approved the task, and follows the run through the GitHub REST API.
+#
+# Credential: CLAUDE_CODE_OAUTH_TOKEN only (created with `claude setup-token`; uses your own
+# Claude subscription, the officially supported way for GitHub Actions). No API key on purpose:
+# this route is listed as not billed, so it must never fall back to billed API usage.
+# It stays a GitHub secret of this repository; the manager never sees it.
+#
+# Isolation:
+# - The agent job has a read-only GITHUB_TOKEN and a checkout without stored credentials: the
+#   agent cannot push, merge or change the repository. Its changes leave the job only as a patch.
+# - The push job (contents: write, no agent, no model credential) applies the patch and pushes it
+#   to the task branch only. Patches touching .github/ are refused. Nothing is merged here:
+#   merging happens only after a separate approval in the Control Center.
+# - Inputs reach shell steps only through environment variables (no ${{ }} in run:).
+name: nordbrise-claude
+run-name: nordbrise ${{ inputs.task_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: NORDbrise cloud task id
+        required: true
+        type: string
+      prompt:
+        description: Task with the NORDbrise rules in front
+        required: true
+        type: string
+      branch:
+        description: Task branch (created by the manager, nordbrise/...)
+        required: true
+        type: string
+      base:
+        description: Base branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nordbrise-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check inputs
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          [[ "$TASK_ID" =~ ^ct_[0-9a-f]{12}$ ]] || { echo "invalid task id"; exit 1; }
+          [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - name: Keep a pristine copy of the git metadata
+        id: pristine
+        # The agent can write files, also below .git/ and in $RUNNER_TEMP (config with a filter
+        # driver, hooks). The patch is collected with this copy, and only if the copy is unchanged:
+        # its fingerprint is a step output, which the agent cannot alter.
+        run: |
+          cp -a .git "$RUNNER_TEMP/pristine.git"
+          echo "sum=$(tar --sort=name --exclude=./objects -cf - -C "$RUNNER_TEMP/pristine.git" . | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          prompt: ${{ inputs.prompt }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          # File tools only. Allowing Bash (for tests) runs project code next to the model
+          # credential; add it deliberately, e.g. "Bash(npm test)".
+          claude_args: --allowedTools "Read,Edit,Write,Glob,Grep" --max-turns 60
+      - name: Collect the changes as a patch
+        env:
+          PRISTINE_SUM: ${{ steps.pristine.outputs.sum }}
+        run: |
+          now=$(tar --sort=name --exclude=./objects -cf - -C "$RUNNER_TEMP/pristine.git" . | sha256sum | cut -d' ' -f1)
+          [ -n "$PRISTINE_SUM" ] && [ "$now" = "$PRISTINE_SUM" ] || { echo "the pristine git metadata was changed during the agent run; refused"; exit 1; }
+          export GIT_DIR="$RUNNER_TEMP/pristine.git" GIT_WORK_TREE="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          git -c core.fsmonitor=false -c core.hooksPath=/dev/null add -A
+          git -c core.fsmonitor=false diff --cached --binary --no-ext-diff --no-textconv > "$RUNNER_TEMP/nordbrise.patch"
+          wc -c "$RUNNER_TEMP/nordbrise.patch"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: nordbrise-patch
+          path: ${{ runner.temp }}/nordbrise.patch
+          retention-days: 7
+          if-no-files-found: error
+
+  push:
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: nordbrise-patch
+          path: ${{ runner.temp }}/patch
+      - name: Push the changes to the task branch only
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
+          # No system/global git config (e.g. git-lfs filters a patch could switch on via .gitattributes).
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          P="$RUNNER_TEMP/patch/nordbrise.patch"
+          if [ ! -s "$P" ]; then echo "no changes"; exit 0; fi
+          git apply --index "$P"
+          # Checked on the result (covers renames and every path form of the patch).
+          # NUL-separated and unquoted, so a name with special characters cannot hide the prefix.
+          if git -c core.quotePath=off diff --cached --name-only -z --no-renames | grep -zqE '^\.github(/|$)'; then echo "the patch touches .github/; refused"; exit 1; fi
+          git -c user.name="nordbrise-agent" -c user.email="nordbrise-agent@users.noreply.github.com" commit -q -m "nordbrise: $TASK_ID"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push "https://github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"

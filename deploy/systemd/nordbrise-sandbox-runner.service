@@ -1,0 +1,47 @@
+# Sandbox runner on the VPS host: runs specialist commands in bubblewrap (no network, only the
+# project directory). Runs as its own unprivileged user nordbrise-runner (uid/gid 10002), NOT as
+# the manager (10001): it cannot read the master key, the manager data or unreleased projects.
+# Released projects are opened through the group nordbrise-projects (10003); see
+# deploy/isolation.mjs. Connects to the manager on 127.0.0.1:4780. See docs/CLOUD_DEPLOYMENT.md.
+[Unit]
+Description=NORDbrise sandbox runner
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=nordbrise-runner
+Group=nordbrise-runner
+SupplementaryGroups=nordbrise-projects
+Environment=NORDBRISE_RUNNER_DIR=/var/lib/nordbrise-runner
+# Fail closed: the runner does not start while the file permissions let it read the master key,
+# the manager data or an unreleased project ("+": this check runs as root, the runner does not).
+# It really opens every file of the manager data and of unreleased projects: allow time for that.
+ExecStartPre=+/opt/node22/bin/node /opt/nordbrise/deploy/isolation.mjs verify
+TimeoutStartSec=15min
+ExecStart=/opt/node22/bin/node /opt/nordbrise/bin/runner.mjs run
+Restart=always
+RestartSec=5
+# Hardening. RestrictNamespaces is NOT set: bubblewrap needs user namespaces.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/srv/nordbrise/projects /var/lib/nordbrise-runner
+# Second layer: the file permissions already deny these (deploy/isolation.mjs verify checks that).
+InaccessiblePaths=-/etc/nordbrise -/srv/nordbrise/data
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+# 0007: files the runner creates in a released project stay readable for the manager (group).
+UMask=0007
+TasksMax=512
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

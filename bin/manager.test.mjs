@@ -6,8 +6,6 @@ import { scriptedFactories } from '../lib/testing/scripted-model.mjs';
 import { world, makeProject } from '../lib/testing/manager-fixtures.mjs';
 import { DEMO_PROJECTS } from '../lib/manager/demo.mjs';
 
-const PASS = 'correct horse battery staple';
-
 test('refused in autonomous runs; help works', async () => {
   const w = world();
   const r = await main(['tasks'], { env: { ...w.env, HARNESS_AUTONOMOUS: '1' } });
@@ -17,14 +15,34 @@ test('refused in autonomous runs; help works', async () => {
   assert.equal((await main(['nope'], { env: w.env })).code, 2);
 });
 
-test('passwd and serve: no server without a passphrase', async () => {
+test('admin init, users, recovery-token; serve needs an owner and stays on loopback', async () => {
   const w = world();
   const s = await main(['serve', '--port', '0'], { env: w.env });
   assert.equal(s.code, 1);
-  assert.match(s.stderr, /set a passphrase first/);
-  assert.equal((await main(['passwd'], { env: w.env, readSecret: async () => 'short' })).code, 1);
-  const ok = await main(['passwd'], { env: w.env, readSecret: async () => PASS });
-  assert.equal(ok.code, 0, ok.stderr);
+  assert.match(s.stderr, /admin init/);
+  assert.equal((await main(['passwd'], { env: w.env })).code, 2, 'there is no password command any more');
+  assert.equal((await main(['admin', 'init'], { env: w.env })).code, 1, 'a name is needed');
+  const init = await main(['admin', 'init', '--name', 'Ada'], { env: w.env });
+  assert.equal(init.code, 0, init.stderr);
+  assert.match(init.stdout, /^http:\/\/localhost:4780\/#setup=[A-Za-z0-9_-]{43}\n$/);
+  assert.match(init.stderr, /main key and your backup key/);
+  const again = await main(['admin', 'init', '--name', 'Ada'], { env: w.env });
+  assert.equal(again.code, 0, 'no key yet: a new setup link replaces the old one');
+  assert.notEqual(again.stdout, init.stdout);
+  const users = JSON.parse((await main(['admin', 'users'], { env: w.env })).stdout);
+  assert.equal(users.length, 1);
+  assert.equal(users[0].role, 'owner');
+  assert.ok(!JSON.stringify(users).includes('handle'), 'no internal values');
+  assert.equal((await main(['admin', 'recovery-token', '--user', 'nobody'], { env: w.env })).code, 1);
+  const rec = await main(['admin', 'recovery-token', '--user', 'ada'], { env: w.env });
+  assert.equal(rec.code, 0);
+  assert.match(rec.stdout, /#recover=/);
+  assert.match(rec.stderr, /One of the recovery codes is needed/);
+  const bg = await main(['admin', 'recovery-token', '--user', 'Ada', '--break-glass'], { env: w.env });
+  assert.match(bg.stderr, /BREAK-GLASS/);
+  const pub = await main(['admin', 'init', '--name', 'Ada'], { env: { ...w.env, NORDBRISE_PUBLIC_ORIGIN: 'https://nb.example.org' } });
+  assert.match(pub.stdout, /^https:\/\/nb\.example\.org\/#setup=/);
+  assert.equal((await main(['serve', '--port', '0', '--host', '0.0.0.0'], { env: w.env })).code, 1, 'no other interface in local mode');
   /** @type {any} */
   let srv = null;
   const done = main(['serve', '--port', '0'], { env: w.env, log: () => {}, listen: (x) => { srv = x; } });

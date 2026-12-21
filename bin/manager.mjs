@@ -3,8 +3,15 @@
 // NORDbrise Central AI Manager (Phase 2). The founder's own tool: refused when HARNESS_AUTONOMOUS=1.
 // State lives in ~/.nordbrise-harness/central (or NORDBRISE_MANAGER_DIR), never in a project.
 //
-//   node bin/manager.mjs passwd                       set the Control Center passphrase (asked twice, hidden; or one line on stdin)
-//   node bin/manager.mjs serve [--port <n>]           Control Center on 127.0.0.1 (default port 4780)
+//   node bin/manager.mjs admin init --name <name>     create the owner and print a one-time setup link (30 min)
+//                                                     to register the hardware keys (main and backup)
+//   node bin/manager.mjs admin users                  people, roles and their keys (no secrets)
+//   node bin/manager.mjs admin recovery-token --user <name> [--break-glass]
+//                                                     emergency recovery link (15 min); needs a recovery code
+//                                                     unless --break-glass (see docs/RECOVERY.md)
+//   node bin/manager.mjs serve [--port <n>] [--host <addr>]
+//                                                     Control Center: http://localhost:<port> (default 4780);
+//                                                     --host only in server mode (NORDBRISE_PUBLIC_ORIGIN set)
 //   node bin/manager.mjs demo [--serve] [--port <n>] [--live]
 //                                                     two demo projects in a temp dir; without --serve the full
 //                                                     workflow runs offline and prints the report
@@ -19,19 +26,21 @@
 //   node bin/manager.mjs memory [<query>] | remember --scope global|project [--project <id>] --text <t>
 //   node bin/manager.mjs memory correct <id> --text <t> | memory forget <id>
 //   node bin/manager.mjs runners | providers | providers check <name> | run | stop-all | logs [--type <prefix>]
-import { createInterface } from 'node:readline';
+//   node bin/manager.mjs backup --out <file.tar.gz>     records, audit log, settings (not the master key)
+//   node bin/manager.mjs restore <file.tar.gz> --confirm  server stopped; keeps the old state next to it
+//   node bin/manager.mjs self-check                     server-mode checks (origin, sandbox, master key, schema)
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
 import { accessText, chat, decideUnderPolicy, overview, openManager, checkAccount } from '../lib/manager/central.mjs';
-import { hasPassphrase, setPassphrase } from '../lib/manager/auth.mjs';
+import { activeCredentials, createEnrollment, createUser, credentials, publicCredential, publicUser, users } from '../lib/manager/identity.mjs';
+import { accessConfig } from '../lib/manager/settings.mjs';
 import { createManagerServer } from '../lib/manager/server.mjs';
 import { correct, forget, remember, search } from '../lib/manager/memory.mjs';
 import { editProject, listProjects, registerProject, removeProject, setProjectStatus } from '../lib/manager/registry.mjs';
 import { children } from '../lib/manager/tasks.mjs';
 import { openStore } from '../lib/store.mjs';
 
-const USAGE = 'usage: manager.mjs passwd|serve|demo|project|access|chat|tasks|task|approvals|approve|reject|changes|decide|memory|remember|runners|providers|run|stop-all|logs (see the header of bin/manager.mjs)';
+const USAGE = 'usage: manager.mjs admin|serve|demo|project|access|chat|tasks|task|approvals|approve|reject|changes|decide|memory|remember|runners|providers|run|stop-all|logs|backup|restore|self-check (see the header of bin/manager.mjs)';
 const json = (/** @type {unknown} */ v) => `${JSON.stringify(v, null, 2)}\n`;
 
 /** @param {string[]} rest @param {string[]} multi @param {string[]} bool */
@@ -62,26 +71,6 @@ function pairs(list, what) {
   });
 }
 
-/** Reads a hidden line from the terminal, or one line from stdin when it is not a terminal. @param {string} prompt */
-function readSecret(prompt) {
-  return new Promise((resolve, reject) => {
-    const input = process.stdin;
-    if (!input.isTTY) {
-      let buf = '';
-      input.setEncoding('utf8');
-      input.on('data', (c) => { buf += c; });
-      input.on('end', () => resolve(buf.split('\n')[0].replace(/\r$/, '')));
-      input.on('error', reject);
-      return;
-    }
-    process.stderr.write(prompt);
-    const rl = createInterface({ input, output: process.stderr, terminal: true });
-    // @ts-ignore: mute the echo of the typed characters
-    rl._writeToOutput = () => {};
-    rl.question('', (a) => { rl.close(); process.stderr.write('\n'); resolve(a); });
-  });
-}
-
 /** One line per task, indented by level. @param {any} mgr */
 function taskTree(mgr) {
   const all = mgr.repo.collection('tasks').list();
@@ -96,18 +85,18 @@ function taskTree(mgr) {
   return out.length ? `${out.join('\n')}\n` : 'no tasks\n';
 }
 
-/** @param {any} srv @param {number} port @param {(s: string) => void} [onListen] */
-async function listen(srv, port, onListen) {
-  await new Promise((r) => srv.server.listen(port, '127.0.0.1', () => r(undefined)));
+/** @param {any} srv @param {number} port @param {(s: string) => void} [onListen] @param {string} [host] */
+async function listen(srv, port, onListen, host = '127.0.0.1') {
+  await new Promise((r) => srv.server.listen(port, host, () => r(undefined)));
   const addr = /** @type {any} */ (srv.server.address());
   srv.startLoop();
-  onListen?.(`http://127.0.0.1:${addr.port}/`);
+  onListen?.(srv.access.publicOrigin ? `${srv.access.publicOrigin}/` : `http://localhost:${addr.port}/`);
   return await new Promise((r) => srv.server.on('close', () => { srv.stopLoop(); r({ code: 0, stdout: '', stderr: '' }); }));
 }
 
 /**
  * @param {string[]} argv
- * @param {{ env?: Record<string, string | undefined>, factories?: any, readSecret?: (p: string) => Promise<string>, listen?: (srv: any) => void, log?: (s: string) => void }} [deps]
+ * @param {{ env?: Record<string, string | undefined>, factories?: any, listen?: (srv: any) => void, log?: (s: string) => void }} [deps]
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
 export async function main(argv, deps = {}) {
@@ -116,7 +105,6 @@ export async function main(argv, deps = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help') return { code: 0, stdout: `${USAGE}\n`, stderr: '' };
   if (env.HARNESS_AUTONOMOUS === '1') return { code: 2, stdout: '', stderr: 'manager.mjs: the Central AI Manager is the founder\'s tool and never runs in autonomous runs\n' };
-  const ask = deps.readSecret ?? readSecret;
   try {
     if (cmd === 'demo') {
       const { f } = flags(rest, [], ['serve', 'live']);
@@ -126,35 +114,75 @@ export async function main(argv, deps = {}) {
         return { code: r.objective?.status === 'completed' ? 0 : 1, stdout: `${r.report}\n`, stderr: `Demo state (temporary): ${r.root}\n` };
       }
       const { mgr, root } = await setupDemo({ live: Boolean(f.live), env: f.live ? env : undefined, factories: deps.factories, log });
-      const pass = `demo-${randomBytes(9).toString('base64url')}`;
-      await setPassphrase(mgr.dir, pass);
+      const owner = createUser(mgr.repo, { name: 'demo', role: 'owner' }, { by: 'cli' });
+      const { token } = createEnrollment(mgr.repo, { userId: owner.id, purpose: 'register', ttlMinutes: 30 }, { by: 'cli' });
+      // Demo only (temporary state, local): any authenticator with PIN may register, so the browser's
+      // virtual authenticator works. The real server keeps the default policy "yubico".
+      mgr.settings.manager = { ...mgr.settings.manager, attestationPolicy: 'any' };
       const srv = createManagerServer(mgr, { tickMs: 1000 });
       deps.listen?.(srv);
-      return await listen(srv, f.port === undefined ? 4780 : Number(f.port), (u) => log(`Demo Control Center: ${u}\nDemo passphrase (only for this temporary demo): ${pass}\nAsk in "Zentrale": ${DEMO_MESSAGE}\nDemo state: ${root}\nStop with Ctrl+C.`));
+      return await listen(srv, f.port === undefined ? 4780 : Number(f.port), (u) => log(`Demo Control Center: ${u}#setup=${token}\nOpen the link once and register a security key (or a virtual authenticator of the browser's developer tools; the demo accepts any authenticator with PIN, a real server only YubiKeys) for the demo person "demo".\nAsk in "Zentrale": ${DEMO_MESSAGE}\nDemo state: ${root}\nStop with Ctrl+C.`));
+    }
+
+    if (cmd === 'backup' || cmd === 'restore') {
+      const { backup, restore } = await import('../lib/manager/maintenance.mjs');
+      const { centralDir } = await import('../lib/manager/repository.mjs');
+      const { f, pos } = flags(rest, [], ['confirm']);
+      const dir = centralDir(env);
+      if (cmd === 'backup') {
+        if (!f.out) throw new Error('backup --out <file.tar.gz> (outside the central directory)');
+        const r = backup(dir, String(f.out));
+        return { code: 0, stdout: json(r), stderr: 'Backup written. It does not contain the master key; keep that one separately and offline (docs/OPERATIONS.md).\n' };
+      }
+      if (!pos[0] || !f.confirm) throw new Error('restore <file.tar.gz> --confirm (stop the server first; the current state is kept as <dir>.before-restore-…)');
+      return { code: 0, stdout: json(restore(pos[0], dir)), stderr: 'Restored. Start the server again; all sessions start fresh.\n' };
+    }
+    if (cmd === 'self-check') {
+      const { selfCheck } = await import('../lib/manager/maintenance.mjs');
+      const r = await selfCheck(env);
+      return { code: r.ok ? 0 : 1, stdout: json(r), stderr: '' };
     }
 
     const mgr = openManager({ env, factories: deps.factories });
-    const reg = { by: 'user', env, centralDir: mgr.dir };
-    const by = 'user';
+    const reg = { by: 'cli', env, centralDir: mgr.dir };
+    const by = 'cli';
     switch (cmd) {
-      case 'passwd': {
-        const a = await ask('New passphrase (min. 12 characters): ');
-        if (process.stdin.isTTY && !deps.readSecret) {
-          const b = await ask('Repeat: ');
-          if (a !== b) throw new Error('the two entries differ');
+      case 'admin': {
+        const [sub, ...r2] = rest;
+        const { f } = flags(r2, [], ['break-glass']);
+        const access = accessConfig(mgr.settings.manager, env);
+        const base = access.publicOrigin ?? `http://localhost:${f.port ?? 4780}`;
+        if (sub === 'init') {
+          const owners = users(mgr.repo).list((u) => u.role === 'owner' && u.status === 'active');
+          const ready = owners.filter((u) => activeCredentials(mgr.repo, u.id).length > 0);
+          if (ready.length) throw new Error(`an owner with a registered key exists (${ready.map((u) => u.name).join(', ')}); add people in the Control Center, or use "admin recovery-token"`);
+          const owner = owners[0] ?? createUser(mgr.repo, { name: String(f.name ?? ''), role: 'owner' }, { by });
+          const { token, enrollment } = createEnrollment(mgr.repo, { userId: owner.id, purpose: 'register', ttlMinutes: 30 }, { by });
+          return { code: 0, stdout: `${base}/#setup=${token}\n`, stderr: `Owner "${owner.name}". Open the link above within 30 minutes (until ${enrollment.expiresAt}), register your main key and your backup key, and keep the recovery codes offline. The link works once.\n` };
         }
-        await setPassphrase(mgr.dir, a);
-        mgr.repo.record('auth.passphrase-set', { by });
-        return { code: 0, stdout: '', stderr: 'passphrase set (stored as an scrypt hash, 0600). Running servers keep their sessions until restart.\n' };
+        if (sub === 'users') {
+          return { code: 0, stdout: json(users(mgr.repo).list().map((u) => ({ ...publicUser(u), keys: credentials(mgr.repo).list((c) => c.userId === u.id).map(publicCredential).map((k) => ({ id: k.id, name: k.name, revokedAt: k.revokedAt, lastUsedAt: k.lastUsedAt })) }))), stderr: '' };
+        }
+        if (sub === 'recovery-token') {
+          const name = String(f.user ?? '');
+          const u = users(mgr.repo).list((x) => x.status === 'active' && x.name.toLowerCase() === name.toLowerCase())[0];
+          if (!u) throw new Error('--user <name> of an active person is needed');
+          const breakGlass = Boolean(f['break-glass']);
+          const { token, enrollment } = createEnrollment(mgr.repo, { userId: u.id, purpose: 'recovery', ttlMinutes: 15, requireCode: !breakGlass }, { by });
+          return { code: 0, stdout: `${base}/#recover=${token}\n`, stderr: `Recovery for "${u.name}" until ${enrollment.expiresAt}. ${breakGlass ? 'BREAK-GLASS: no recovery code needed.' : 'One of the recovery codes is needed.'} Using it revokes ALL keys and sessions of "${u.name}"; new keys must be registered right after. Recorded in the audit log.\n` };
+        }
+        throw new Error('admin init --name <n> | admin users | admin recovery-token --user <n> [--break-glass]');
       }
       case 'serve': {
         const { f } = flags(rest);
-        if (!hasPassphrase(mgr.dir)) throw new Error('set a passphrase first: node bin/manager.mjs passwd');
+        if (!users(mgr.repo).list((u) => u.role === 'owner' && u.status === 'active').length) throw new Error('no owner yet: run "node bin/manager.mjs admin init --name <your name>" first');
         const port = f.port === undefined ? 4780 : Number(f.port);
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--port must be 0..65535');
         const srv = createManagerServer(mgr);
+        const host = f.host ?? env.NORDBRISE_LISTEN ?? '127.0.0.1';
+        if (host !== '127.0.0.1' && !srv.access.publicOrigin) throw new Error('--host other than 127.0.0.1 needs server mode (NORDBRISE_PUBLIC_ORIGIN behind the TLS proxy)');
         deps.listen?.(srv);
-        return await listen(srv, port, (u) => log(`Control Center: ${u}  (only on this machine; log in with your passphrase; stop with Ctrl+C)`));
+        return await listen(srv, port, (u) => log(`Control Center: ${u}  (${srv.access.publicOrigin ? 'server mode behind the TLS proxy' : 'only on this machine'}; sign in with your security key; stop with Ctrl+C)`), host);
       }
       case 'project': {
         const [sub, ...r2] = rest;
