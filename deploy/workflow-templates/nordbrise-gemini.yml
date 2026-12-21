@@ -58,21 +58,26 @@ jobs:
         run: |
           [[ "$TASK_ID" =~ ^ct_[0-9a-f]{12}$ ]] || { echo "invalid task id"; exit 1; }
           [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.branch }}
           persist-credentials: false
-      - uses: google-github-actions/run-gemini-cli@v0
+      - name: Keep a pristine copy of the git metadata
+        # The agent can write files, also below .git/ (config with a filter driver, hooks). The patch
+        # is collected with this copy, so nothing the agent planted in .git/ ever runs.
+        run: cp -a .git "$RUNNER_TEMP/pristine.git"
+      - uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         with:
           prompt: ${{ inputs.prompt }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           upload_artifacts: false
       - name: Collect the changes as a patch
         run: |
+          export GIT_DIR="$RUNNER_TEMP/pristine.git" GIT_WORK_TREE="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           git -c core.fsmonitor=false -c core.hooksPath=/dev/null add -A
           git -c core.fsmonitor=false diff --cached --binary --no-ext-diff --no-textconv > "$RUNNER_TEMP/nordbrise.patch"
           wc -c "$RUNNER_TEMP/nordbrise.patch"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: nordbrise-patch
           path: ${{ runner.temp }}/nordbrise.patch
@@ -86,10 +91,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.branch }}
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: nordbrise-patch
           path: ${{ runner.temp }}/patch
@@ -101,7 +106,8 @@ jobs:
           [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
           P="$RUNNER_TEMP/patch/nordbrise.patch"
           if [ ! -s "$P" ]; then echo "no changes"; exit 0; fi
-          if git apply --numstat "$P" | cut -f3 | grep -qE '^\.github/'; then echo "the patch touches .github/; refused"; exit 1; fi
           git apply --index "$P"
+          # Checked on the result (covers renames and every path form of the patch).
+          if git diff --cached --name-only --no-renames | grep -qE '^\.github/'; then echo "the patch touches .github/; refused"; exit 1; fi
           git -c user.name="nordbrise-agent" -c user.email="nordbrise-agent@users.noreply.github.com" commit -q -m "nordbrise: $TASK_ID"
           git push origin "HEAD:refs/heads/$BRANCH"

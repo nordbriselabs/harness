@@ -1,0 +1,10 @@
+# Copy to .github/dependabot.yml of the PROJECT repository together with the nordbrise-*.yml
+# workflows: Dependabot then proposes updates of the pinned action SHAs there. Review the action's
+# changes between the old and the new SHA before merging (docs/GITHUB_ACTIONS.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
