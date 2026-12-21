@@ -74,6 +74,7 @@ test('templates: least privilege per job, model secret only in the agent step, n
       assert.doesNotMatch(block, /\$\{\{/, `${t}: no expression inside run (inputs reach shells only through env)`);
     }
     assert.match(j.agent, /persist-credentials: false/, `${t}: the agent job stores no token`);
+    assert.match(j.push, /persist-credentials: false/, `${t}: the push job keeps no token in .git/config`);
   }
 });
 
@@ -88,14 +89,26 @@ test('collect step: git config the agent planted in .git/ never runs; push step 
       const j = jobs(readFileSync(path.join(tplDir, t), 'utf8'));
       const repo = path.join(w, t, 'repo'); const temp = path.join(w, t, 'tmp'); mkdirSync(repo, { recursive: true }); mkdirSync(temp);
       git(repo, ['init', '-q']); mkdirSync(path.join(repo, '.github')); writeFileSync(path.join(repo, 'a.txt'), 'aaaa'); writeFileSync(path.join(repo, 'w.yml'), 'x'); git(repo, ['add', '-A']); git(repo, ['commit', '-qm', 'i']);
-      assert.equal(bash(repo, runOf(j.agent, 'Keep a pristine copy of the git metadata'), { RUNNER_TEMP: temp }).status, 0);
+      const out = path.join(w, t, 'gh-output'); writeFileSync(out, '');
+      assert.equal(bash(repo, runOf(j.agent, 'Keep a pristine copy of the git metadata'), { RUNNER_TEMP: temp, GITHUB_OUTPUT: out }).status, 0);
+      const sum = /^sum=([0-9a-f]{64})$/m.exec(readFileSync(out, 'utf8'))?.[1] ?? '';
+      assert.ok(sum, `${t}: fingerprint written to the step output`);
       // The "agent": plants a filter driver in .git/config and changes a file of the same size.
       const leak = path.join(w, t, 'leak');
       git(repo, ['config', 'filter.x.clean', `sh -c 'touch ${leak}; cat'`]);
       writeFileSync(path.join(repo, '.gitattributes'), '* filter=x\n'); writeFileSync(path.join(repo, 'a.txt'), 'bbbb');
-      const c = bash(repo, runOf(j.agent, 'Collect the changes as a patch'), { RUNNER_TEMP: temp });
+      const c = bash(repo, runOf(j.agent, 'Collect the changes as a patch'), { RUNNER_TEMP: temp, PRISTINE_SUM: sum });
       assert.equal(c.status, 0, c.stderr);
       assert.ok(!existsSync(leak), `${t}: planted filter ran`);
+      // The agent can also write the pristine copy: then nothing is collected and nothing runs.
+      const pristineCfg = path.join(temp, 'pristine.git', 'config');
+      const cfgBefore = readFileSync(pristineCfg, 'utf8');
+      writeFileSync(pristineCfg, `${cfgBefore}[filter "x"]\n\tclean = sh -c 'touch ${leak}; cat'\n`);
+      const c2 = bash(repo, runOf(j.agent, 'Collect the changes as a patch'), { RUNNER_TEMP: temp, PRISTINE_SUM: sum });
+      assert.notEqual(c2.status, 0, `${t}: tampered pristine copy accepted`);
+      assert.match(c2.stdout, /pristine git metadata was changed/);
+      assert.ok(!existsSync(leak), `${t}: planted filter in the pristine copy ran`);
+      writeFileSync(pristineCfg, cfgBefore);
       assert.match(readFileSync(path.join(temp, 'nordbrise.patch'), 'utf8'), /\+bbbb/);
       // Push step: a patch that renames a file into .github/ is refused.
       const clone = path.join(w, t, 'clone'); git(w, ['clone', '-q', repo, clone]);
@@ -105,6 +118,14 @@ test('collect step: git config the agent planted in .git/ never runs; push step 
       const p = bash(clone, runOf(j.push, 'Push the changes to the task branch only'), { RUNNER_TEMP: path.join(w, t), TASK_ID: 'ct_0123456789ab', BRANCH: 'nordbrise/x' });
       assert.notEqual(p.status, 0, `${t}: rename into .github/ accepted`);
       assert.match(p.stdout, /touches \.github\/; refused/);
+      // A new file whose name git would print quoted (non-ASCII) under .github/ is refused too.
+      git(repo, ['reset', '-q', '--hard']); mkdirSync(path.join(repo, '.github', 'actionsé'), { recursive: true });
+      writeFileSync(path.join(repo, '.github', 'actionsé', 'action.yml'), 'x'); git(repo, ['add', '-A']);
+      writeFileSync(path.join(bad, 'nordbrise.patch'), git(repo, ['diff', '--cached', '--binary']).stdout);
+      const clone2 = path.join(w, t, 'clone2'); git(w, ['clone', '-q', repo, clone2]);
+      const q = bash(clone2, runOf(j.push, 'Push the changes to the task branch only'), { RUNNER_TEMP: path.join(w, t), TASK_ID: 'ct_0123456789ab', BRANCH: 'nordbrise/x' });
+      assert.notEqual(q.status, 0, `${t}: quoted name under .github/ accepted`);
+      assert.match(q.stdout, /touches \.github\/; refused/);
     }
   } finally { rmSync(w, { recursive: true, force: true }); }
 });

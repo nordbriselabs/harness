@@ -116,9 +116,12 @@ export async function main(argv, deps = {}) {
       const { mgr, root } = await setupDemo({ live: Boolean(f.live), env: f.live ? env : undefined, factories: deps.factories, log });
       const owner = createUser(mgr.repo, { name: 'demo', role: 'owner' }, { by: 'cli' });
       const { token } = createEnrollment(mgr.repo, { userId: owner.id, purpose: 'register', ttlMinutes: 30 }, { by: 'cli' });
+      // Demo only (temporary state, local): any authenticator with PIN may register, so the browser's
+      // virtual authenticator works. The real server keeps the default policy "yubico".
+      mgr.settings.manager = { ...mgr.settings.manager, attestationPolicy: 'any' };
       const srv = createManagerServer(mgr, { tickMs: 1000 });
       deps.listen?.(srv);
-      return await listen(srv, f.port === undefined ? 4780 : Number(f.port), (u) => log(`Demo Control Center: ${u}#setup=${token}\nOpen the link once and register a security key (or a virtual authenticator of the browser's developer tools) for the demo person "demo".\nAsk in "Zentrale": ${DEMO_MESSAGE}\nDemo state: ${root}\nStop with Ctrl+C.`));
+      return await listen(srv, f.port === undefined ? 4780 : Number(f.port), (u) => log(`Demo Control Center: ${u}#setup=${token}\nOpen the link once and register a security key (or a virtual authenticator of the browser's developer tools; the demo accepts any authenticator with PIN, a real server only YubiKeys) for the demo person "demo".\nAsk in "Zentrale": ${DEMO_MESSAGE}\nDemo state: ${root}\nStop with Ctrl+C.`));
     }
 
     if (cmd === 'backup' || cmd === 'restore') {

@@ -37,7 +37,13 @@ Härtungen, die die Tests mit echtem `git` und `bash` prüfen:
 - **Eingeschleuste Git-Konfiguration läuft nicht.** Der Agent kann Dateien schreiben, auch unter
   `.git/`. Vor seinem Lauf wird `.git` kopiert; der Patch entsteht mit dieser Kopie. Ein Filter-
   Treiber in `.git/config` würde sonst beim `git add` laufen (mit der alten Vorlage nachgestellt).
-- **`.github/` bleibt tabu, auch bei Umbenennungen.** Geprüft wird das Ergebnis nach `git apply`
+  Auch die Kopie kann der Agent beschreiben; ihr Fingerabdruck ist deshalb eine Step-Ausgabe, die
+  er nicht ändern kann. Weicht die Kopie ab, wird nichts eingesammelt.
+- **Push-Job ohne fremde Konfiguration:** Checkout ohne gespeicherten Token, keine System- oder
+  globale Git-Konfiguration (z. B. git-lfs-Filter), der Token wird nur beim `git push` als Header
+  übergeben.
+- **`.github/` bleibt tabu, auch bei Umbenennungen und Namen mit Sonderzeichen** (NUL-getrennte,
+  ungequotete Liste). Geprüft wird das Ergebnis nach `git apply`
   (`git diff --cached --name-only --no-renames`), nicht die Patch-Zeilen.
 - Eingaben erreichen Shell-Schritte nur über Umgebungsvariablen, nie als `${{ }}` in `run:`.
 - Gemergt wird nie im Workflow, nur nach Freigabe im Control Center.

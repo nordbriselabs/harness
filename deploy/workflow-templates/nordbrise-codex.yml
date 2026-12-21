@@ -64,9 +64,13 @@ jobs:
           ref: ${{ inputs.branch }}
           persist-credentials: false
       - name: Keep a pristine copy of the git metadata
-        # The agent can write files, also below .git/ (config with a filter driver, hooks). The patch
-        # is collected with this copy, so nothing the agent planted in .git/ ever runs.
-        run: cp -a .git "$RUNNER_TEMP/pristine.git"
+        id: pristine
+        # The agent can write files, also below .git/ and in $RUNNER_TEMP (config with a filter
+        # driver, hooks). The patch is collected with this copy, and only if the copy is unchanged:
+        # its fingerprint is a step output, which the agent cannot alter.
+        run: |
+          cp -a .git "$RUNNER_TEMP/pristine.git"
+          echo "sum=$(tar --sort=name --exclude=./objects -cf - -C "$RUNNER_TEMP/pristine.git" . | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1.16
         with:
           prompt: ${{ inputs.prompt }}
@@ -74,7 +78,11 @@ jobs:
           sandbox: workspace-write
           safety-strategy: drop-sudo
       - name: Collect the changes as a patch
+        env:
+          PRISTINE_SUM: ${{ steps.pristine.outputs.sum }}
         run: |
+          now=$(tar --sort=name --exclude=./objects -cf - -C "$RUNNER_TEMP/pristine.git" . | sha256sum | cut -d' ' -f1)
+          [ -n "$PRISTINE_SUM" ] && [ "$now" = "$PRISTINE_SUM" ] || { echo "the pristine git metadata was changed during the agent run; refused"; exit 1; }
           export GIT_DIR="$RUNNER_TEMP/pristine.git" GIT_WORK_TREE="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           git -c core.fsmonitor=false -c core.hooksPath=/dev/null add -A
           git -c core.fsmonitor=false diff --cached --binary --no-ext-diff --no-textconv > "$RUNNER_TEMP/nordbrise.patch"
@@ -96,6 +104,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.branch }}
+          persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: nordbrise-patch
@@ -104,12 +113,17 @@ jobs:
         env:
           TASK_ID: ${{ inputs.task_id }}
           BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$BRANCH" =~ ^nordbrise/[a-z0-9-]{1,150}$ ]] || { echo "invalid task branch"; exit 1; }
+          # No system/global git config (e.g. git-lfs filters a patch could switch on via .gitattributes).
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           P="$RUNNER_TEMP/patch/nordbrise.patch"
           if [ ! -s "$P" ]; then echo "no changes"; exit 0; fi
           git apply --index "$P"
           # Checked on the result (covers renames and every path form of the patch).
-          if git diff --cached --name-only --no-renames | grep -qE '^\.github/'; then echo "the patch touches .github/; refused"; exit 1; fi
+          # NUL-separated and unquoted, so a name with special characters cannot hide the prefix.
+          if git -c core.quotePath=off diff --cached --name-only -z --no-renames | grep -zqE '^\.github(/|$)'; then echo "the patch touches .github/; refused"; exit 1; fi
           git -c user.name="nordbrise-agent" -c user.email="nordbrise-agent@users.noreply.github.com" commit -q -m "nordbrise: $TASK_ID"
-          git push origin "HEAD:refs/heads/$BRANCH"
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push "https://github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"

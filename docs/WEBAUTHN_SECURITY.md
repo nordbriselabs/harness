@@ -39,11 +39,16 @@ vorlegen (`manager.attestationPolicy: "yubico"`, Standard). Geprüft wird bei de
 
 - Format `packed` mit Zertifikatskette (Basic Attestation). `none` und Selbst-Attestierung
   werden abgelehnt: sie belegen nichts über die Hardware.
-- Die Kette endet bei einem fest eingebauten Yubico-Zertifikat
-  (`lib/manager/yubico-anchors.mjs`), jedes Zertifikat ist gerade gültig, das Blatt ist keine CA.
+- Die Kette endet bei einer fest eingebauten **FIDO-CA** von Yubico (U2F Root, FIDO Root, FIDO
+  Attestation A 1/B 1/B2 1; `lib/manager/yubico-anchors.mjs`), jedes Zertifikat ist gerade gültig,
+  das Blatt ist keine CA. Die allgemeine „Attestation Root 1“ und ihre Intermediates reichen
+  nicht: Sie beglaubigen auch PIV- und OpenPGP-Attestierungs-CAs, deren Schlüssel auf einem echten
+  YubiKey beliebige Daten signieren könnten.
   Das prüfen zwei Stellen unabhängig: die Bibliothek (`SettingsService.setRootCertificates`) und
   `lib/manager/attestation.mjs` mit `node:crypto`.
-- Die AAGUID im Zertifikat stimmt mit der des Schlüssels überein (Bibliothek) und ist nicht null.
+- Das Zertifikat **muss** die AAGUID-Erweiterung (`1.3.6.1.4.1.45724.1.1.4`) tragen, und sie
+  muss gleich der AAGUID des Schlüssels sein; die AAGUID ist nicht null. Ohne die Erweiterung
+  wäre das Modell nur behauptet (die Bibliothek allein lässt das zu).
 - Optional: nur bestimmte Modelle (`manager.allowedAaguids`, Liste von AAGUIDs). Leer = jedes
   YubiKey-Modell mit gültiger Yubico-Kette.
 - Weiterhin Pflicht: PIN (User Verification), Berührung (User Presence), gerätegebunden.

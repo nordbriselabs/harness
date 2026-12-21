@@ -1,6 +1,6 @@
 {
   "bundle": "simplewebauthn-server.mjs",
-  "sha256": "ea9e245cedd7e5fe9868df4c84f5d7c77d22c054b07b9812282d48bf7c56ef4a",
+  "sha256": "03d43e9328fb096631dad07a16d4276e1b9ded60239e0f057a3ee465fd22c985",
   "packages": [
     {
       "name": "@hexagon/base64",
