@@ -32,29 +32,57 @@ ist, prüft der Server nur über die Angaben des Authenticators (Grenze siehe Ab
 - **Kein Ausspähen von Namen:** Für unbekannte Namen liefert die Anmeldung stabile
   Schein-Schlüssel-IDs. Unbekannte und bekannte Namen sehen gleich aus.
 
-### Grenze: Herkunft des Schlüssels wird nicht kryptografisch belegt
+### Herkunft des Schlüssels: Yubico-Attestierung (Standard)
 
-„Nur gerätegebunden“ prüft der Server über die Flags, die der Authenticator selbst meldet
-(Backup-fähig / gesichert). Eine Attestierung wird angefragt, aber **nicht gegen
-Hersteller-Zertifikate geprüft**:
+Neue Schlüssel werden nur angenommen, wenn sie eine **Hardware-Attestierung von Yubico**
+vorlegen (`manager.attestationPolicy: "yubico"`, Standard). Geprüft wird bei der Registrierung:
 
-- kein FIDO-Metadata-Service;
-- keine Liste erlaubter Modelle (AAGUID);
-- `none` und Selbst-Attestierung werden angenommen.
+- Format `packed` mit Zertifikatskette (Basic Attestation). `none` und Selbst-Attestierung
+  werden abgelehnt: sie belegen nichts über die Hardware.
+- Die Kette endet bei einem fest eingebauten Yubico-Zertifikat
+  (`lib/manager/yubico-anchors.mjs`), jedes Zertifikat ist gerade gültig, das Blatt ist keine CA.
+  Das prüfen zwei Stellen unabhängig: die Bibliothek (`SettingsService.setRootCertificates`) und
+  `lib/manager/attestation.mjs` mit `node:crypto`.
+- Die AAGUID im Zertifikat stimmt mit der des Schlüssels überein (Bibliothek) und ist nicht null.
+- Optional: nur bestimmte Modelle (`manager.allowedAaguids`, Liste von AAGUIDs). Leer = jedes
+  YubiKey-Modell mit gültiger Yubico-Kette.
+- Weiterhin Pflicht: PIN (User Verification), Berührung (User Presence), gerätegebunden.
 
-Ein Software-Authenticator, der sich als Einzelgerät ausgibt, kann sich deshalb registrieren.
-Das gilt für den Owner und für eingeladene Personen. Der Schutz vor Phishing (Bindung an Origin
-und RP-ID) bleibt davon unberührt.
+Ein Software-Authenticator kann das nicht erfüllen: ihm fehlt ein privater Schlüssel, den Yubico
+zertifiziert hat. Kein Passwort-Weg, Phishing-Schutz (Origin, RP-ID) und Recovery bleiben wie
+beschrieben.
 
-Mitigation:
+**Eingebaute Zertifikate** (Quelle: developers.yubico.com/PKI, Stand Commit `b665fa4` im Repo
+`Yubico/developers.yubico.com`). Der Owner prüft die SHA-256-Fingerprints einmal selbst gegen
+https://developers.yubico.com/PKI/:
 
-- Einladungslinks nur über einen sicheren Kanal weitergeben. Sie gelten einmal und nur
-  30 Minuten.
-- Die Schlüsselliste im Reiter „Sicherheit“ regelmäßig prüfen. Unbekannte Schlüssel sofort
-  widerrufen.
+| Zertifikat | SHA-256 |
+|---|---|
+| Yubico U2F Root CA Serial 457200631 | `0F:A1:38:6F:80:EB:87:13:26:3A:E5:C1:D8:4D:EB:45:5B:DF:08:AE:A5:0A:B0:55:03:CE:FE:E8:2B:09:2D:42` |
+| Yubico FIDO Root CA Serial 450203556 | `35:F1:A5:4B:35:3B:FB:71:1E:6D:42:AD:BE:B7:6C:0E:9D:EA:D0:95:01:8E:6A:94:78:3B:A2:19:2F:D6:FA:AD` |
+| Yubico Attestation Root 1 | `62:76:0C:6A:6E:F9:16:79:F4:54:C8:90:2B:80:FD:00:98:25:B3:F2:5D:A9:0F:1F:BA:CE:2E:C6:58:6C:D5:A8` |
+| + 5 Zwischenzertifikate (Intermediate A 1/B 1, FIDO Attestation A 1/B 1/B2 1) | siehe `yubico-anchors.mjs` |
 
-Geplant als Ausbau: Attestierung gegen die Wurzelzertifikate von Yubico erzwingen. Das braucht
-`SettingsService` aus der Bibliothek, der im aktuellen Bundle nicht exportiert ist.
+Beim Start werden Fingerprints und Ketten geprüft; passt etwas nicht, startet die
+WebAuthn-Prüfung nicht (fail closed).
+
+**Grenzen, offen dokumentiert:**
+
+- **Nicht mit echten YubiKeys getestet.** Die Tests nutzen eine Test-CA und einen
+  Software-Authenticator. Ob beide vorhandenen YubiKeys die Prüfung bestehen, zeigt erst der
+  Test in `docs/TEST_PLANS.md` (Abschnitt YubiKey). Bis dahin gilt die Aussage „nur YubiKeys“
+  als **nicht nachgewiesen**.
+- Der Browser muss die Attestierung durchreichen. Chrome/Edge/Firefox fragen dafür nach
+  („Marke und Modell des Schlüssels anzeigen?“) — das muss erlaubt werden, sonst kommt `none`
+  an und die Registrierung wird abgelehnt.
+- Kein FIDO-Metadata-Service (keine Live-Abfrage, keine Sperrlisten für kompromittierte
+  Modelle). Eine Batch-Attestierung belegt das Modell, nicht das einzelne Gerät.
+- **Alte Schlüssel:** Schlüssel, die vor dieser Prüfung registriert wurden, gelten weiter, damit
+  sich niemand aussperrt. Sie stehen im Reiter „Sicherheit“ als „Hardware NICHT geprüft –
+  ersetzen“, und `self-check` meldet sie. Vorgehen: zwei YubiKeys neu registrieren, Anmeldung
+  mit beiden testen, dann die alten widerrufen.
+- `attestationPolicy: "any"` schaltet die Prüfung ab (nur für Tests/Notfall); `self-check`
+  meldet das als Fehler.
 
 ## 2. Schlüsselverwaltung
 
@@ -161,6 +189,8 @@ Abgedeckt:
 - falscher Origin, falsche RP-ID, fehlende User Verification, manipulierte Signatur;
 - Wiederverwendung einer Challenge, Replay einer Antwort, Rücksprung des Zählers;
 - widerrufener Schlüssel, synchronisierter Passkey;
+- Attestierung: fremde CA, Selbst-Attestierung, `none`, falsches Modell im Zertifikat, AAGUID null,
+  Modell nicht auf der Liste, abgelaufene Kette, manipulierte Fingerprint-Liste;
 - Ablauf der Sitzung, fehlender oder falscher CSRF-Token;
 - Recovery mit und ohne Code;
 - Zugriff ohne Anmeldung, Rollenrechte, Step-up für jede kritische Aktion.

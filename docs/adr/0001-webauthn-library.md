@@ -19,6 +19,9 @@ genutzt) wird als **reproduzierbares Einzeldatei-Bundle** unter `lib/manager/ven
   Attestierung (packed, fido-u2f, tpm, android, apple, none) und den Signaturzähler.
 - Eigener Code (`webauthn.mjs`) setzt nur Richtlinien darauf: Einmal-Zeremonien mit 2 Minuten
   Laufzeit, UV Pflicht, nur gerätegebundene Schlüssel, ES256/EdDSA, Sperr- und Zählerprüfung.
+- Hardware-Attestierung (2026-12-21): das Bundle exportiert zusätzlich `SettingsService`, um
+  die Yubico-Zertifikate als Vertrauensanker zu setzen (`lib/manager/attestation.mjs`). Nur der
+  Export kam dazu, der Code der Bibliothek ist unverändert; neue SHA-256 im Manifest.
 - Integrität: SHA-256 im Manifest, bei jedem Testlauf geprüft; Neubau per
   `scripts/vendor-webauthn.mjs --check` byte-genau reproduzierbar.
 
